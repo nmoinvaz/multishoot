@@ -87,10 +87,14 @@ jobs:
 
           - name: Windows MSVC x64 SSE2
             os: windows-latest
+            # rustc 1.99 to 1.102-nightly crash (0xc0000005) building the library at opt-level 3 with multidouble's
+            # `mutate` on this target (1.98 does not); at opt-level 2 it builds
+            opt-level: 2
 
     runs-on: ${{ matrix.os }}
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.opt-level || 3 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
