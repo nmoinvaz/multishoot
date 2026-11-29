@@ -336,11 +336,51 @@ pub fn step_from_norms(e_km1: f64, e_k: f64, kt: usize, plan: &Plan) -> f64 {
     nan_min(nan_min(h1, h2), plan.hmax)
 }
 
+/// Why the planner stopped short of a path's end ([`try_plan_path`]): the place x where the step from the state
+/// reached so far failed, and the failure. Each is a singularity of the equations at or near x, which the path cannot
+/// pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathError {
+    /// the start of the step that failed
+    pub x: f64,
+    pub failure: PathFailure,
+}
+
+/// The failure of a planned step ([`PathError`])
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathFailure {
+    /// Taylor coefficient `order` of field `field` is not finite (both parts of every order 0..=kt are tested)
+    Coefficient { field: usize, order: usize },
+    /// the step `h` from [`step_size`] is not positive: zero, or NaN
+    Step { h: f64 },
+    /// the step `h` is positive but does not move x
+    Stall { h: f64 },
+}
+
+impl std::fmt::Display for PathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let x = self.x;
+        match self.failure {
+            PathFailure::Coefficient { field, order } => {
+                write!(
+                    f,
+                    "Taylor coefficient {order} of field {field} at x = {x} is not finite"
+                )
+            }
+            PathFailure::Step { h } => write!(f, "step {h:e} at x = {x}"),
+            PathFailure::Stall { h } => write!(f, "step {h:e} does not move x = {x}"),
+        }
+    }
+}
+
+impl std::error::Error for PathError {}
+
 /// Step points from xa to xb (either direction) for the state s0, both ends included and the last exactly xb: each
 /// step from [`step_size`] at the state reached so far; a step that would leave less than 40% of the rest becomes
 /// half the rest, so the segment ends in two near-equal steps instead of a sliver. It panics on an end that is not
-/// finite, a plan with tol or hmax not positive, a Taylor coefficient that is not finite (every order 0..=kt, both
-/// parts, as Horner's rule uses them all), and a step that is not positive or does not move x (a singularity at x).
+/// finite, a plan with tol or hmax not positive, and on each failure that [`try_plan_path`] returns: a Taylor
+/// coefficient that is not finite (every order 0..=kt, both parts, as Horner's rule uses them all), and a step that
+/// is not positive or does not move x (a singularity at x).
 pub fn plan_path<E: Equations<B>, const B: usize>(
     eq: &E,
     s0: &[Fl<DV, B>],
@@ -349,10 +389,28 @@ pub fn plan_path<E: Equations<B>, const B: usize>(
     g: &[DV],
     plan: &Plan,
 ) -> Vec<f64> {
-    plan_path_within(eq, s0, xa, xb, g, plan, usize::MAX).expect("plan_path: no step limit")
+    match try_plan_path(eq, s0, xa, xb, g, plan) {
+        Ok(xs) => xs,
+        Err(e) => panic!("plan_path: {e}"),
+    }
 }
 
-/// [`plan_path`] given up once the path would take more than `max_steps` steps: None then, and the points otherwise
+/// [`plan_path`] with the failures of its steps returned rather than raised: the points, or where and why the path
+/// stopped ([`PathError`]). It still panics on an end that is not finite and on a plan with kt below 2 or tol or
+/// hmax not positive, which no state can cause.
+pub fn try_plan_path<E: Equations<B>, const B: usize>(
+    eq: &E,
+    s0: &[Fl<DV, B>],
+    xa: f64,
+    xb: f64,
+    g: &[DV],
+    plan: &Plan,
+) -> Result<Vec<f64>, PathError> {
+    plan_path_within(eq, s0, xa, xb, g, plan, usize::MAX).map(|xs| xs.expect("plan_path: no step limit"))
+}
+
+/// [`try_plan_path`] given up once the path would take more than `max_steps` steps: Ok(None) then, and the points
+/// otherwise
 pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
     eq: &E,
     s0: &[Fl<DV, B>],
@@ -361,7 +419,7 @@ pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
     g: &[DV],
     plan: &Plan,
     max_steps: usize,
-) -> Option<Vec<f64>> {
+) -> Result<Option<Vec<f64>>, PathError> {
     assert!(
         xa.is_finite() && xb.is_finite(),
         "plan_path: ends {xa} and {xb} must be finite"
@@ -378,21 +436,24 @@ pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
     let mut x = xa;
     let mut s = s0.to_vec();
     let dir = if xb > xa { 1.0 } else { -1.0 };
+    let fail = |x: f64, failure: PathFailure| Err(PathError { x, failure });
     while (xb - x) * dir > 0.0 {
         if xs.len() > max_steps {
-            return None;
+            return Ok(None);
         }
         for (f, sf) in s.iter().enumerate() {
             w.c[f][0] = *sf;
         }
         eq.taylor_coeffs(x, g, &mut w);
-        for (f, cf) in w.c.iter().enumerate() {
-            if let Some(k) = cf[..=plan.kt].iter().position(|c| !all_finite(c)) {
-                panic!("plan_path: Taylor coefficient {k} of field {f} at x = {x} is not finite");
+        for (field, cf) in w.c.iter().enumerate() {
+            if let Some(order) = cf[..=plan.kt].iter().position(|c| !all_finite(c)) {
+                return fail(x, PathFailure::Coefficient { field, order });
             }
         }
         let mut h = step_size(&w, plan);
-        assert!(h > 0.0, "plan_path: step {h:e} at x = {x}");
+        if h.is_nan() || h <= 0.0 {
+            return fail(x, PathFailure::Step { h });
+        }
         let rest = (xb - x) * dir;
         if h >= rest {
             h = rest;
@@ -400,13 +461,15 @@ pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
             h = 0.5 * rest;
         }
         let xn = if h == rest { xb } else { x + dir * h };
-        assert!(xn != x, "plan_path: step {h:e} does not move x = {x}");
+        if xn == x {
+            return fail(x, PathFailure::Stall { h });
+        }
         let hd = DD::from_f64(xn) - DD::from_f64(x);
         s = w.c.iter().map(|cf| horner(&cf[..=plan.kt], hd)).collect();
         x = xn;
         xs.push(x);
     }
-    Some(xs)
+    Ok(Some(xs))
 }
 
 #[cfg(test)]

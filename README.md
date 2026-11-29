@@ -58,13 +58,14 @@ Constants enter in double-double (`Fl::cst`, `Fl::muls`). The parameter of the r
 |---|---|
 | `Plan` | the Taylor order `kt`, the tolerance `tol` on the last two terms, the largest step `hmax` |
 | `taylor::taylor_step`, `taylor_path` | one Taylor step summed by Horner's rule, and a path of steps through given points |
-| `taylor::plan_path` | step points between two ends, each step the largest whose terms of orders kt - 1 and kt stay below `tol` |
+| `taylor::plan_path`, `try_plan_path` | step points between two ends, each step the largest whose terms of orders kt - 1 and kt stay below `tol`; the second returns a failed step as a `PathError` |
 | `taylor::step_size`, `step_from_norms`, `kth_root` | that step from one step's coefficients, or from the two largest norms alone, by a k-th root of IEEE operations alone, the same bits on every platform |
 | `Plan::optimal_kt`, `candidate_orders`, `taylor::step_cost` | the order of least cost at `tol` under the step cost k^2 + 20 k, and the orders around it to plan |
 
 A step between f64 points is exact in double-double. A step that would leave less than 40% of the rest becomes half
 the rest, so a segment ends in two near-equal steps. `plan_path` panics on a coefficient that is not finite and on a
-step that does not move x.
+step that is not positive or does not move x, as at a singularity of the equations; `try_plan_path` returns the x and
+the failure instead.
 
 ![Taylor step lengths near a pole and beyond it, and the cost of a layout at every Taylor order](docs/figures/taylor.svg)
 
@@ -156,6 +157,7 @@ stays within roundoff of `sum |c_k| h^k`.
 | `Shooting<E, B>` | the equations, the nodes, each segment's step points, the extra rows, the row factors and the projected rows |
 | `Shooting::new`, `plan_segments` | a layout on increasing nodes, and every segment's steps planned from a state z, on rayon tasks |
 | `Shooting::plan_segments_auto`, `OrderChoice` | the segments planned at each candidate order, keeping the cheapest by step counts; `OrderChoice::refined_orders` gives a second pass |
+| `Shooting::try_plan_segments`, `try_plan_segments_auto`, `SegmentError` | the same, with a segment whose path fails returned as its index, order and `PathError` instead of a panic, the layout left as it was |
 | `ExtraRow` | a linear condition `sum_i w_i z_i - rhs = 0`: a phase condition, a normalization, a pinned unknown |
 | `Shooting::off_node`, `off_right`, `off_global`, `row_block`, `row_extra` | the offsets of the unknowns and of the residual's rows |
 | `Shooting::block_inputs`, `block_target`, `block_state` | what block b reads, the node it is matched to, and the state it produces |

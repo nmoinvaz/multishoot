@@ -96,5 +96,5 @@ pub use multisolver::{Family, Jvp, Problem, ResidualJet};
 pub use projected::ProjectedRows;
 pub use relayout::Parities;
 pub use series::{series_lus, PeriodicLu, Refine};
-pub use shooting::{ExtraRow, Shooting};
-pub use taylor::{OrderChoice, OrderCost, Plan};
+pub use shooting::{ExtraRow, SegmentError, Shooting};
+pub use taylor::{OrderChoice, OrderCost, PathError, PathFailure, Plan};
