@@ -318,6 +318,12 @@ F(z, p) is the layout's residual without that row, dF/dz its Jacobian without th
 J v. `InGlobal::bordered_lu::<P, T>` factors the corrector's bordered matrix in f64 from the lanes T, as the layout's
 Jacobian with that row replaced by the tangent; it stays nonsingular at a simple fold, where J alone is singular.
 
+A pointwise layout's global is one number for all 8 lanes. Eight copies of one problem then fold together, and the
+bordered matrix of the corrector and of `locate_fold` is singular there. Give lane j the parameter a_j p, as Bratu's
+problem in `tests/family.rs` does with a_j = 1 / (j + 1), so that one lane folds first and the fold is simple. A start
+solved at a_j = 1 is a Newton start for the other lanes only while the a_j stay close to 1 (in one problem, 1.03 was
+too far), so factors far from 1 need a start valid for each, such as Bratu's u = 0 at p = 0.
+
 ![Pseudo-arclength continuation through the fold of Bratu's problem, the fold located](docs/figures/continuation.svg)
 
 Every Newton solve takes multisolver's `NewtonOpts`, whose `scaling: Scaling::Iterates { floor }` measures each unknown
