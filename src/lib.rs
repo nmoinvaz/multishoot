@@ -47,6 +47,8 @@
 //!   mapped by Boyd's periodic arctan map with their derivative matrices;
 //! * [`series`]: the periodic solves of a series at a singular end, one per order, in every lane type;
 //! * [`mobius`]: the Moebius variable of a series about a singular end, which keeps a far singularity far;
+//! * [`sonic`]: the series about a sonic point of a pointwise first-order system, its branch picked by a guess of its
+//!   first order, in any lane type;
 //! * [`projected`]: one field's rows of a block replaced by a projection onto its low harmonics;
 //! * [`relayout`]: a solution moved to new node positions or another number of collocation points;
 //! * [`plane`]: a k-plane of solutions of a linear system y' = J(x) y, real or complex, carried through Taylor steps with an
@@ -75,6 +77,7 @@ pub mod relayout;
 pub mod residual;
 pub mod series;
 pub mod shooting;
+pub mod sonic;
 pub mod sub;
 pub mod table;
 pub mod taylor;
@@ -97,4 +100,5 @@ pub use projected::ProjectedRows;
 pub use relayout::Parities;
 pub use series::{series_lus, PeriodicLu, Refine};
 pub use shooting::{ExtraRow, SegmentError, Shooting};
+pub use sonic::{sonic_series, SeriesNum, SonicOpts, SonicSystem};
 pub use taylor::{OrderChoice, OrderCost, PathError, PathFailure, Plan};
