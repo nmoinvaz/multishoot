@@ -22,7 +22,7 @@
 use crate::equations::{Equations, State, Work};
 use crate::lane::{Lane, DV};
 use crate::mode::Rate;
-use crate::taylor::{plan_path_within, steps_within, taylor_path, OrderChoice, OrderCost, Plan};
+use crate::taylor::{plan_path_within, steps_within, taylor_path, OrderChoice, OrderCost, PathError, Plan};
 use multidouble::dd::DD;
 use multidouble::field::Fl;
 use multidouble::precision::Precision;
@@ -38,6 +38,23 @@ pub struct ExtraRow {
     pub terms: Vec<(usize, DD)>,
     pub rhs: DD,
 }
+
+/// A segment the planner could not plan ([`Shooting::try_plan_segments`]): the segment b (0 < b < K), the Taylor
+/// order it was planned at, and where and why its path stopped
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentError {
+    pub segment: usize,
+    pub kt: usize,
+    pub path: PathError,
+}
+
+impl std::fmt::Display for SegmentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "segment {} at order {}: {}", self.segment, self.kt, self.path)
+    }
+}
+
+impl std::error::Error for SegmentError {}
 
 /// A multiple-shooting problem: the equations and the layout of their unknowns and residual.
 pub struct Shooting<E: Equations<B>, const B: usize> {
@@ -243,19 +260,37 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
 
     /// Plans every segment's steps (`plan_path`) from its source node's state in z (double-double, hi and lo parts)
     /// toward its target node, with the globals of z, at the order `plan.kt`, which becomes the problem's. The
-    /// segments are independent and are planned on rayon tasks; the points do not depend on it, and a panic is the
-    /// first segment's to panic, as in a serial loop.
+    /// segments are independent and are planned on rayon tasks; the points do not depend on it. It panics on the
+    /// failure [`Shooting::try_plan_segments`] returns.
     pub fn plan_segments(&mut self, zh: &[f64], zl: &[f64], plan: &Plan) {
-        let segs = self.plan_each(zh, zl, plan, usize::MAX);
+        if let Err(e) = self.try_plan_segments(zh, zl, plan) {
+            panic!("plan_segments: {e}");
+        }
+    }
+
+    /// [`Shooting::plan_segments`] with a segment's failure returned rather than raised: a state of z that carries
+    /// its segment into a singularity of the equations gives the segment and where and why its path stopped
+    /// ([`SegmentError`], the lowest such segment, as in a serial loop), and leaves `segs` and `kt` as they were. It
+    /// still panics on z of the wrong length and on a plan that [`crate::taylor::try_plan_path`] rejects.
+    pub fn try_plan_segments(&mut self, zh: &[f64], zl: &[f64], plan: &Plan) -> Result<(), SegmentError> {
+        let segs = self.plan_each(zh, zl, plan, usize::MAX)?;
         self.segs = segs
             .into_iter()
             .map(|s| s.expect("plan_segments: no step limit"))
             .collect();
         self.kt = plan.kt;
+        Ok(())
     }
 
-    /// Every segment's plan (`plan_path_within`, at most `max_steps` steps each) from z, on rayon tasks
-    fn plan_each(&self, zh: &[f64], zl: &[f64], plan: &Plan, max_steps: usize) -> Vec<Option<Vec<f64>>> {
+    /// Every segment's plan (`plan_path_within`, at most `max_steps` steps each) from z, on rayon tasks, or the
+    /// lowest segment whose path failed
+    fn plan_each(
+        &self,
+        zh: &[f64],
+        zl: &[f64],
+        plan: &Plan,
+        max_steps: usize,
+    ) -> Result<Vec<Option<Vec<f64>>>, SegmentError> {
         assert!(
             zh.len() == self.len() && zl.len() == self.len(),
             "plan_segments: z of length {}",
@@ -264,7 +299,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let m = Self::M;
         let og = self.off_global();
         let g: Vec<DV> = (0..E::NG).map(|i| DV::splat(DD::new(zh[og + i], zl[og + i]))).collect();
-        (1..self.k())
+        let paths: Vec<Result<Option<Vec<f64>>, SegmentError>> = (1..self.k())
             .into_par_iter()
             .map(|b| {
                 let src = self.seg_source(b);
@@ -273,9 +308,17 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 let s0: Vec<Fl<DV, B>> = (0..E::NF)
                     .map(|f| Fl::load(&zh[o + f * m..o + (f + 1) * m], &zl[o + f * m..o + (f + 1) * m]))
                     .collect();
-                plan_path_within(&self.eq, &s0, self.nodes[src], self.nodes[dst], &g, plan, max_steps)
+                plan_path_within(&self.eq, &s0, self.nodes[src], self.nodes[dst], &g, plan, max_steps).map_err(|path| {
+                    SegmentError {
+                        segment: b,
+                        kt: plan.kt,
+                        path,
+                    }
+                })
             })
-            .collect()
+            .collect();
+        // in segment order: the lowest failure, whichever task finished first
+        paths.into_iter().collect()
     }
 
     /// Plans the segments as [`Shooting::plan_segments`] does at each candidate order of `orders` (each at least 2,
@@ -306,6 +349,23 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         orders: &[usize],
         cost: impl Fn(usize) -> f64,
     ) -> OrderChoice {
+        self.try_plan_segments_auto(zh, zl, tol, hmax, orders, cost)
+            .unwrap_or_else(|e| panic!("plan_segments_auto: {e}"))
+    }
+
+    /// [`Shooting::plan_segments_auto`] with a segment's failure returned rather than raised, as
+    /// [`Shooting::try_plan_segments`] returns it: the first candidate planned (from the highest order down) with a
+    /// segment that fails ends the choice with that segment's failure, and leaves `segs` and `kt` as they were. It
+    /// still panics on an empty `orders` and on a cost that is not positive and finite.
+    pub fn try_plan_segments_auto(
+        &mut self,
+        zh: &[f64],
+        zl: &[f64],
+        tol: f64,
+        hmax: f64,
+        orders: &[usize],
+        cost: impl Fn(usize) -> f64,
+    ) -> Result<OrderChoice, SegmentError> {
         assert!(!orders.is_empty(), "plan_segments_auto: no candidate orders");
         let mut ks = orders.to_vec();
         ks.sort_unstable();
@@ -319,7 +379,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let budget = best.as_ref().map_or(f64::INFINITY, |b| b.0);
             let plan = Plan { kt, tol, hmax };
             let segs: Option<Vec<Vec<f64>>> = self
-                .plan_each(zh, zl, &plan, steps_within(budget, c))
+                .plan_each(zh, zl, &plan, steps_within(budget, c))?
                 .into_iter()
                 .collect();
             let Some(segs) = segs else {
@@ -349,7 +409,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let plan = Plan { kt: ks[0], tol, hmax };
             (
                 ks[0],
-                self.plan_each(zh, zl, &plan, usize::MAX)
+                self.plan_each(zh, zl, &plan, usize::MAX)?
                     .into_iter()
                     .flatten()
                     .collect(),
@@ -359,7 +419,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         };
         self.segs = segs;
         self.kt = kt;
-        OrderChoice { kt, candidates }
+        Ok(OrderChoice { kt, candidates })
     }
 }
 
