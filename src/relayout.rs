@@ -9,7 +9,7 @@ use crate::interp::{interp_between, ArctanMap, Interp};
 use crate::lane::DV;
 use crate::periodic::{Parity, Resampler};
 use crate::shooting::Shooting;
-use crate::taylor::{plan_path, taylor_path, Plan};
+use crate::taylor::{taylor_path, try_plan_path, Plan};
 use multidouble::dd::DD;
 use multidouble::field::Fl;
 use multidouble::precision::Precision;
@@ -32,7 +32,8 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// old node and the right endpoint's beyond the last (meaningful where those maps are series valid there, as at a
     /// singular end), and otherwise the Taylor path from the nearest old node below, its steps planned by `plan`.
     /// The endpoints' data and the globals are kept. The new layout is `Shooting::new` on these nodes, planned again.
-    /// The new nodes' states are formed on rayon tasks; the result does not depend on it.
+    /// The new nodes' states are formed on rayon tasks; the result does not depend on it. A path that fails
+    /// ([`crate::taylor::try_plan_path`]) gives an error naming the lowest such node and where its path stopped.
     pub fn renode(&self, zh: &[f64], zl: &[f64], nodes: &[f64], plan: &Plan) -> Result<(Vec<f64>, Vec<f64>), String> {
         if zh.len() != self.len() || zl.len() != self.len() {
             return Err(format!("renode: z of length {}, not {}", zh.len(), self.len()));
@@ -56,10 +57,10 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         oh[tail..].copy_from_slice(&zh[self.off_right()..]);
         ol[tail..].copy_from_slice(&zl[self.off_right()..]);
         // every new node's state is independent of the others': each on its own rayon task
-        let states: Vec<State<DV, B>> = nodes
+        let states: Vec<Result<State<DV, B>, String>> = nodes
             .par_iter()
             .map(|&x| {
-                if let Some(i) = self.nodes.iter().position(|&y| y == x) {
+                Ok(if let Some(i) = self.nodes.iter().position(|&y| y == x) {
                     fields(self.off_node(i), E::NF)
                 } else if x < self.nodes[0] {
                     self.eq.left_state(x, &left, &g, &prep)
@@ -68,12 +69,15 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 } else {
                     let i = (0..k0).rev().find(|&i| self.nodes[i] <= x).unwrap_or(0);
                     let s0 = fields(self.off_node(i), E::NF);
-                    let xs = plan_path(&self.eq, &s0, self.nodes[i], x, &g, plan);
+                    let xs = try_plan_path(&self.eq, &s0, self.nodes[i], x, &g, plan)
+                        .map_err(|e| format!("renode: the path to the node at {x}: {e}"))?;
                     let mut w = Work::<DV, B>::new(E::NF, E::NAUX, plan.kt);
                     taylor_path(&self.eq, &s0, &xs, &g, &mut w)
-                }
+                })
             })
             .collect();
+        // in node order: the lowest failure, whichever task finished first
+        let states: Vec<State<DV, B>> = states.into_iter().collect::<Result<_, _>>()?;
         for (ix, st) in states.iter().enumerate() {
             let o = nl + ix * E::NF * m;
             for (f, v) in st.iter().enumerate() {

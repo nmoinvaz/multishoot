@@ -228,3 +228,44 @@ fn try_plan_segments_auto_reports_the_segment() {
     let pc = panicking.plan_segments_auto(&z[0], &z[1], PLAN.tol, PLAN.hmax, &orders, step_cost);
     assert_eq!((c, &sh.segs, sh.kt), (pc, &panicking.segs, panicking.kt));
 }
+
+/// the solution through (0, 0.9) at x, in double-double: 1 - sqrt((1 - 0.9)^2 - 2 x)
+fn exact(x: f64) -> DD {
+    let d = DD::from_f64(1.0 - 0.9);
+    DD::ONE - (d * d - DD::from_f64(x).mul_f(2.0)).sqrt()
+}
+
+/// node `i`'s state at its first collocation point in renode's z (hi, lo)
+fn node_value(sh: &Shooting<Branch, 1>, z: &(Vec<f64>, Vec<f64>), i: usize) -> DD {
+    let o = sh.off_node(i);
+    DD::new(z.0[o], z.1[o])
+}
+
+/// Pass, written before the first run: renode from the repro's layout (node 0 at y = 0.9, node 1 at x = 1) onto
+/// nodes 0, 0.004 and 1 returns the state at 0.004 within 1e-26 of the solution 1 - sqrt(0.002); onto nodes 0,
+/// 0.006, 0.007 and 1, past the branch point at 0.005, it returns an error, without unwinding, naming the node at
+/// 0.006, the lowest whose path fails. The control: the state renoded from node 0 at 0.9 + 1e-20 must fail the
+/// 1e-26 check.
+#[test]
+fn renode_returns_a_failed_path() {
+    let (sh, z) = layout(&[0.0, 1.0], &[0.9, 0.9]);
+    let to = Shooting::new(Branch, vec![0.0, 0.004, 1.0], 20);
+    let r = sh
+        .renode(&z[0], &z[1], &to.nodes, &PLAN)
+        .expect("0.004 lies before the branch point");
+    let err = (node_value(&to, &r, 1) - exact(0.004)).hi.abs();
+    println!("renode at 0.004: error {err:e}");
+    assert!(err <= 1e-26);
+
+    let e = sh
+        .renode(&z[0], &z[1], &[0.0, 0.006, 0.007, 1.0], &PLAN)
+        .expect_err("0.006 lies past the branch point");
+    println!("{e}");
+    assert!(e.starts_with("renode: the path to the node at 0.006: "), "{e}");
+
+    let (sh, mut z) = layout(&[0.0, 1.0], &[0.9, 0.9]);
+    z[1][sh.off_node(0)..sh.off_node(0) + 8].fill(1e-20);
+    let r = sh.renode(&z[0], &z[1], &to.nodes, &PLAN).unwrap();
+    let err = (node_value(&to, &r, 1) - exact(0.004)).hi.abs();
+    assert!(err > 1e-26, "control did not fire: error {err:e}");
+}
