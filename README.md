@@ -254,6 +254,7 @@ precision reads its leading parts, so the projected rows are exact to the precis
 | `series_lus` | the factors of every order's ω D + diag κ_k, k = 0..=K, from ω D formed once |
 | `Mobius` | the variable τ = t / t_l, t = (1 - w) / (1 + a w), of a series about w = 1 summed at w_l (τ = 1): w's coefficients, the products with w by a two-term recurrence, w^j d/dw (j = 0, 1, 2) as polynomials in τ, the sum at the node |
 | `LaneConst` | a constant held in octo-double and applied in each lane's own precision; `LaneConst::recip(k)` is 1/k rounded part by part |
+| `sonic_series`, `SonicSystem`, `SonicOpts`, `SeriesNum` | the series about a sonic point of a pointwise first-order system F(s, y, y') = 0, in double-double or a field of lanes: order 1 by Newton's method from the caller's guess, which picks the branch, each later order by its affine system |
 
 At a regular singular point x = 0, a field that the equations slave meets at order k the periodic system
 (ω D + diag κ_k) f_k = r_k: κ_k holds the indicial k and the field's own coefficient, r_k the orders below.
@@ -281,6 +282,14 @@ at w = 2 sits at τ = -5/9, inside, while the affine series in 1 - w converges t
 series converges where the affine one need not, and the coefficients of a solution regular at w = 0, which the affine
 recurrence loses digits on as a minimal solution, stay of order one. Its constants are not exact in double-double, so
 they are `LaneConst`s: a double-double constant caps a quad- or octo-double lane at 2^-106.
+
+A pointwise first-order system has a sonic point where one equation's coefficient of y' vanishes, as a wind's does
+where its speed meets the sound speed. `sonic_series` forms the solution's series there from y(0) and a guess of y_1.
+Order 1 is quadratic in y_1, with one root per branch through the point, and Newton's method from the guess takes the
+nearest. Each later order k is affine in y_k, with a coefficient that grows with k, and is singular at a resonance,
+which the result names. The system gives its residual series and which equations are singular. The number type is
+`DD` for constants or `Fl<T, B>` inside an endpoint map, so that a series about a point that depends on unknowns
+carries their tangents into the map.
 
 ### Fast path
 
