@@ -20,10 +20,13 @@
 //! The number type is double-double ([`DD`], for constants formed once) or a field of lanes ([`Fl`], inside an endpoint
 //! map), through [`SeriesNum`]: the four operations and constants only. In a field the series carries the tangents or
 //! jets of what y_0 and the system depend on, so an endpoint map that sums it differentiates through the point.
-//! Level 1's Jacobian is formed by central differences of step 1, exact for its quadratic; each later level's by unit
-//! steps of y_k, exact for an affine level, and one step of refinement against the level's residual corrects the
-//! rounding of those differences. A level's system is solved by elimination with one row order for every lane, each
-//! pivot the row whose smallest value over the lanes is largest.
+//! Level 1's Jacobian is formed by central differences of step 1, exact for its quadratic; each later level's by steps
+//! of y_k, exact for an affine level, and one step of refinement against the level's residual corrects the rounding of
+//! those differences. A level's step is its residual's largest value over the equations and lanes, rounded down to a
+//! power of two and at least 1. Where the coefficients grow like C^k the residual at y_k = 0 is of size C^k, and the
+//! change J_k t of a unit step would keep only about 32 - k log10 C of its digits; a step of the residual's size keeps
+//! the change above the residual's rounding. A level's system is solved by elimination with one row order for every
+//! lane, each pivot the row whose smallest value over the lanes is largest.
 use crate::lane::Lane;
 use multidouble::dd::DD;
 use multidouble::field::Fl;
@@ -38,6 +41,9 @@ pub trait SeriesNum:
     /// the smallest |value| over the lanes (|x| for a scalar), by which a level's elimination picks its pivots: a row
     /// whose pivot is far from zero on every lane
     fn pivot_size(&self) -> f64;
+    /// the largest |value| over the lanes (|x| for a scalar), by which a level sizes its difference steps; NaN where
+    /// any lane is NaN
+    fn scale_size(&self) -> f64;
 }
 
 impl SeriesNum for DD {
@@ -45,6 +51,9 @@ impl SeriesNum for DD {
         c
     }
     fn pivot_size(&self) -> f64 {
+        self.hi.abs()
+    }
+    fn scale_size(&self) -> f64 {
         self.hi.abs()
     }
 }
@@ -66,6 +75,15 @@ impl<T: Lane, const B: usize> SeriesNum for Fl<T, B> {
                     m.min(x.abs())
                 }
             })
+    }
+    fn scale_size(&self) -> f64 {
+        self.val().0.iter().flat_map(|v| v.hi.to_array()).fold(0.0, |m, x| {
+            if x.is_nan() || m.is_nan() {
+                f64::NAN
+            } else {
+                m.max(x.abs())
+            }
+        })
     }
 }
 
@@ -98,6 +116,43 @@ pub fn sonic_series<S: SeriesNum, P: SonicSystem<S>>(
     y0: &[S],
     y1: &[S],
     opts: &SonicOpts,
+) -> Result<Vec<Vec<S>>, String> {
+    series(sys, y0, y1, opts, true)
+}
+
+/// [`sonic_series`] under a control (feature `mutate`)
+#[cfg(feature = "mutate")]
+pub fn sonic_series_with<S: SeriesNum, P: SonicSystem<S>>(
+    sys: &P,
+    y0: &[S],
+    y1: &[S],
+    opts: &SonicOpts,
+    control: crate::control::SonicControl,
+) -> Result<Vec<Vec<S>>, String> {
+    series(sys, y0, y1, opts, control != crate::control::SonicControl::UnitStep)
+}
+
+/// the exponent e of the step 2^e of y_k at level k, from the level's residual r: its largest value rounded down to a
+/// power of two, at least 1, and 1 where that value is not finite; `scaled` false gives 1 (`SonicControl::UnitStep`)
+fn step_exponent<S: SeriesNum>(r: &[S], scaled: bool) -> i32 {
+    let m = r.iter().map(S::scale_size).fold(
+        0.0f64,
+        |m, x| if x.is_nan() || m.is_nan() { f64::NAN } else { m.max(x) },
+    );
+    // 2^960 leaves room for the step's change J_k t below f64::MAX where |J_k| < 2^63
+    if scaled && m.is_finite() && m >= 2.0 {
+        (m.log2().floor() as i32).min(960)
+    } else {
+        0
+    }
+}
+
+fn series<S: SeriesNum, P: SonicSystem<S>>(
+    sys: &P,
+    y0: &[S],
+    y1: &[S],
+    opts: &SonicOpts,
+    scaled: bool,
 ) -> Result<Vec<Vec<S>>, String> {
     let nv = sys.n();
     if y0.len() != nv || y1.len() != nv || opts.order < 1 {
@@ -147,8 +202,17 @@ pub fn sonic_series<S: SeriesNum, P: SonicSystem<S>>(
     }
     for k in 2..=opts.order {
         let r = level(&y, k);
+        let e = step_exponent(&r, scaled);
+        // powers of two, so that the step and the division by it are exact on every lane and tangent
+        let (t, inv) = (S::cst(DD::from_f64(2f64.powi(e))), S::cst(DD::from_f64(2f64.powi(-e))));
         let jac: Vec<Vec<S>> = (0..nv)
-            .map(|j| column(&y, k, j, one).iter().zip(&r).map(|(&a, &b)| a - b).collect())
+            .map(|j| {
+                column(&y, k, j, t)
+                    .iter()
+                    .zip(&r)
+                    .map(|(&a, &b)| (a - b) * inv)
+                    .collect()
+            })
             .collect();
         let d = solve(&jac, &r).map_err(|e| format!("sonic_series: level {k}: {e}"))?;
         for i in 0..nv {

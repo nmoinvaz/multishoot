@@ -190,3 +190,12 @@ pub enum ImplicitControl {
     /// a pivot that is not finite at the end of a `run` read for its sign
     NoFiniteEnd,
 }
+
+/// A deliberate error of the series about a sonic point ([`crate::sonic::sonic_series_with`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SonicControl {
+    /// none
+    None,
+    /// every level's Jacobian formed by unit steps of y_k, whatever the size of its residual
+    UnitStep,
+}

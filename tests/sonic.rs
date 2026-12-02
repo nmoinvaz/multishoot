@@ -120,6 +120,156 @@ fn wind_series_meets_the_closed_form() {
     assert!(bad > 1e-28, "control did not fire");
 }
 
+/// The sonic radius of the scaled wind, 2^-10: the wind is invariant under r -> c r, so the series through (A_SMALL,
+/// 1) has u_k = u_k(1) / A_SMALL^k, coefficients that grow like 2^(10 k)
+const A_SMALL: f64 = 1.0 / 1024.0;
+
+/// an error, infinite where it is NaN, so that a NaN survives `f64::max`
+fn finite_or_inf(e: f64) -> f64 {
+    if e.is_nan() {
+        f64::INFINITY
+    } else {
+        e
+    }
+}
+
+/// the largest |u_k a^k - u_k(1)| / max(1, |u_k(1)|), k = 0..=30, of a series c through (a, 1) against `unit`, the
+/// series through (1, 1); infinite where one is NaN
+fn scaled_error(c: &[DD], unit: &[DD], a: DD) -> f64 {
+    let mut ak = DD::ONE;
+    let mut e = 0.0f64;
+    for k in 0..=30 {
+        e = e.max(finite_or_inf(
+            (c[k] * ak - unit[k]).hi.abs() / unit[k].hi.abs().max(1.0),
+        ));
+        ak = ak * a;
+    }
+    e
+}
+
+/// On dual lanes with a = `av[j]` on lane j and tangent 1 in a: the largest error of a series' values against
+/// u_k(1) / a^k, relative to max(1, |u_k(1)|) a^-k, and of its tangents against -k u_k(1) / a^(k + 1), relative to
+/// max(1, |u_k(1)|) k a^-(k + 1), k = 0..=30; infinite where one is NaN
+fn lane_errors(c: &[Fl<Du, 1>], av: &[DD], unit: &[DD]) -> (f64, f64) {
+    let (mut ev, mut et) = (0.0f64, 0.0f64);
+    for (j, &aj) in av.iter().enumerate() {
+        let mut inv = DD::ONE;
+        for (k, ck) in c.iter().enumerate().take(31) {
+            let size = unit[k].hi.abs().max(1.0) * inv.hi;
+            let kk = DD::from_f64(k as f64);
+            ev = ev.max(finite_or_inf((ck.0[0].val().lane(j) - unit[k] * inv).hi.abs() / size));
+            let tan = -(kk * unit[k] * inv / aj);
+            let tsize = size * (k as f64).max(1.0) / aj.hi;
+            et = et.max(finite_or_inf((ck.0[0].tan().lane(j) - tan).hi.abs() / tsize));
+            inv = inv / aj;
+        }
+    }
+    (ev, et)
+}
+
+/// x with lane 3's value and tangent replaced by `f` of them
+fn with_lane3(x: Fl<Du, 1>, f: impl Fn(DD, DD) -> (DD, DD)) -> Fl<Du, 1> {
+    let (v, t): (Vec<DD>, Vec<DD>) = (0..8)
+        .map(|j| {
+            let (v, t) = (x.0[0].val().lane(j), x.0[0].tan().lane(j));
+            if j == 3 {
+                f(v, t)
+            } else {
+                (v, t)
+            }
+        })
+        .unzip();
+    let (vh, vl) = multishoot::multidouble::dd::split(&v);
+    let (th, tl) = multishoot::multidouble::dd::split(&t);
+    Fl([Du::from_vt(DV::load(&vh, &vl), DV::load(&th, &tl))])
+}
+
+/// Pass, written before the first run: through (2^-10, 1), from the guesses u_1 = 0.9 / a and -0.9 / a, the series to
+/// order 30 has every u_k a^k within 1e-28 max(1, |u_k(1)|) of the series through (1, 1) on both branches; on dual
+/// lanes with a = 2^-10 (1 + j / 64) on lane j and tangent 1 in a, every u_k's value lies within 1e-28 max(1,
+/// |u_k(1)|) a^-k of u_k(1) / a^k and its tangent within 1e-28 max(1, |u_k(1)|) k a^-(k + 1) of -k u_k(1) / a^(k + 1).
+/// The controls: a NaN coefficient fails the double-double check; on the lanes, u_20's value scaled by 1 + 1e-20 on
+/// one lane fails the value check alone, its tangent so scaled fails the tangent check alone, and a NaN tangent fails
+/// the tangent check. The control of the steps is `unit_steps_lose_fast_growing_coefficients` (feature `mutate`).
+#[test]
+fn fast_growing_coefficients_keep_their_digits() {
+    let a = DD::from_f64(A_SMALL);
+    let o = SonicOpts { order: 30, newton: 8 };
+    for guess in [0.9, -0.9] {
+        let w = Wind { a, eps: 0.0 };
+        let c = sonic_series(&w, &[DD::ONE], &[DD::from_f64(guess / A_SMALL)], &o)
+            .unwrap()
+            .remove(0);
+        let e = scaled_error(&c, &wind_series(guess, 0.0), a);
+        println!(
+            "a = 2^-10, guess {guess} / a: u_k a^k off by {e:.2e}, u_30 {:.3e}",
+            c[30].hi
+        );
+        assert!(e <= 1e-28, "guess {guess}");
+        let mut bad = c.clone();
+        bad[17] = DD::from_f64(f64::NAN);
+        assert!(
+            scaled_error(&bad, &wind_series(guess, 0.0), a) > 1e-28,
+            "control: a NaN passed"
+        );
+    }
+
+    let av: Vec<DD> = (0..8).map(|j| a * DD::from_f64(1.0 + j as f64 / 64.0)).collect();
+    let (h, l) = multishoot::multidouble::dd::split(&av);
+    let al = Fl::<Du, 1>([Du::from_vt(DV::load(&h, &l), DV::splat(DD::ONE))]);
+    let w = Wind { a: al, eps: 0.0 };
+    let y1 = Fl::<Du, 1>::splat(DD::from_f64(0.9 / A_SMALL));
+    let c = sonic_series(&w, &[Fl::splat(DD::ONE)], &[y1], &o).unwrap().remove(0);
+    let unit = wind_series(0.9, 0.0);
+    let (ev, et) = lane_errors(&c, &av, &unit);
+    println!("lanes about 2^-10: values off by {ev:.2e}, tangents off by {et:.2e} (relative)");
+    assert!(ev <= 1e-28 && et <= 1e-28);
+    let scale = DD::ONE + DD::from_f64(1e-20);
+    let controls = [
+        ("value", with_lane3(c[20], |v, t| (v * scale, t))),
+        ("tangent", with_lane3(c[20], |v, t| (v, t * scale))),
+        ("NaN tangent", with_lane3(c[20], |v, _| (v, DD::from_f64(f64::NAN)))),
+    ];
+    for (name, x) in controls {
+        let mut bad = c.clone();
+        bad[20] = x;
+        let (bv, bt) = lane_errors(&bad, &av, &unit);
+        println!("control, {name} of u_20 on lane 3: values off by {bv:.2e}, tangents off by {bt:.2e}");
+        match name {
+            "value" => assert!(bv > 1e-28 && bt <= 1e-28, "control: {name}"),
+            _ => assert!(bv <= 1e-28 && bt > 1e-28, "control: {name}"),
+        }
+    }
+}
+
+/// The control of `fast_growing_coefficients_keep_their_digits` (feature `mutate`): with unit steps at every level
+/// (`SonicControl::UnitStep`) the series through (2^-10, 1) fails at a level below 30 or has some u_k a^k more than
+/// 1e-28 max(1, |u_k(1)|) off.
+#[cfg(feature = "mutate")]
+#[test]
+fn unit_steps_lose_fast_growing_coefficients() {
+    use multishoot::control::SonicControl;
+    use multishoot::sonic::sonic_series_with;
+    let a = DD::from_f64(A_SMALL);
+    let w = Wind { a, eps: 0.0 };
+    let o = SonicOpts { order: 30, newton: 8 };
+    let r = sonic_series_with(
+        &w,
+        &[DD::ONE],
+        &[DD::from_f64(0.9 / A_SMALL)],
+        &o,
+        SonicControl::UnitStep,
+    );
+    match r {
+        Err(e) => println!("control, unit steps: {e}"),
+        Ok(mut c) => {
+            let e = scaled_error(&c.remove(0), &wind_series(0.9, 0.0), a);
+            println!("control, unit steps: u_k a^k off by {e:.2e}");
+            assert!(e > 1e-28, "control did not fire");
+        }
+    }
+}
+
 /// Pass, written before the first run: on dual lanes with the sonic radius a = 1 + j / 64 on lane j and tangent 1
 /// in a, the series' u_1 = 1 / a carries the tangent -1 / a^2 to 1e-30, and u_2's value and tangent match those of the
 /// double-double series at a and a central difference of step 2^-20 in a to 1e-9. The control: the tangent of u_1
