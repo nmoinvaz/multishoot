@@ -22,7 +22,10 @@
 use crate::equations::{Equations, State, Work};
 use crate::lane::{Lane, DV};
 use crate::mode::Rate;
-use crate::taylor::{plan_path_within, steps_within, taylor_path, OrderChoice, OrderCost, PathError, Plan};
+use crate::taylor::{
+    droppable, next_orders, plan_path_within, steps_within, taylor_path, OrderChoice, OrderCost, OrderSearch,
+    PathError, Plan,
+};
 use multidouble::dd::DD;
 use multidouble::field::Fl;
 use multidouble::precision::Precision;
@@ -420,6 +423,94 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         self.segs = segs;
         self.kt = kt;
         Ok(OrderChoice { kt, candidates })
+    }
+
+    /// The order of least estimated cost by passes of [`Shooting::try_plan_segments_auto`] (its cost and tie rule),
+    /// and its plan: a pass over `orders`; with `refine`, a pass over the orders near its choice
+    /// ([`OrderChoice::refined_orders`]), then, while the order kept is the lowest or highest candidate of its pass, a
+    /// pass over the orders past it ([`OrderChoice::edge_orders`]), at most `edge_passes` of them, until one keeps the
+    /// order it started from. Without `refine` the search is the first pass alone. Orders above `kmax` are never tried.
+    ///
+    /// A candidate whose path fails with a Taylor coefficient that is not finite or a step of zero is dropped, and its
+    /// pass is made again without it; later passes try no order at or above the lowest one dropped, except the order
+    /// kept so far, which each later pass tries again, so that no pass keeps a plan costlier than one before it. The
+    /// plan of the last pass is kept (`kt`, `segs`, and the search's `kt`). Any other failure of a path, or the failure
+    /// of a pass's last candidate, ends the search with that error and leaves `segs` and `kt` as the last pass that
+    /// planned left them. It panics when no order of `orders` is at most `kmax`, and on a cost that is not positive and
+    /// finite.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_plan_order_search(
+        &mut self,
+        zh: &[f64],
+        zl: &[f64],
+        tol: f64,
+        hmax: f64,
+        orders: &[usize],
+        kmax: usize,
+        refine: bool,
+        edge_passes: usize,
+        cost: impl Fn(usize) -> f64,
+    ) -> Result<OrderSearch, SegmentError> {
+        let first: Vec<usize> = orders.iter().copied().filter(|&k| k <= kmax).collect();
+        assert!(
+            !first.is_empty(),
+            "try_plan_order_search: no candidate order at or below kmax {kmax}"
+        );
+        let mut dropped = Vec::new();
+        let c1 = self.try_plan_pass(zh, zl, tol, hmax, &first, &cost, &mut dropped)?;
+        let mut kt = c1.kt;
+        let mut passes = vec![c1];
+        if refine {
+            for i in 0..=edge_passes {
+                // the orders still allowed are below this cap
+                let cap = dropped
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(usize::MAX)
+                    .min(kmax.saturating_add(1));
+                let Some(ks) = next_orders(passes.last().expect("a pass"), i == 0, cap) else {
+                    break;
+                };
+                let c = self.try_plan_pass(zh, zl, tol, hmax, &ks, &cost, &mut dropped)?;
+                let moved = c.kt != kt;
+                kt = c.kt;
+                passes.push(c);
+                // an edge pass that keeps the order it started from has found the least past that edge
+                if i > 0 && !moved {
+                    break;
+                }
+            }
+        }
+        Ok(OrderSearch { kt, passes, dropped })
+    }
+
+    /// One pass of [`Shooting::try_plan_order_search`]: [`Shooting::try_plan_segments_auto`] over `orders`, made again
+    /// without each candidate whose path fails with a coefficient that is not finite or a step of zero (pushed onto
+    /// `dropped`), until it plans or its last candidate fails
+    #[allow(clippy::too_many_arguments)]
+    fn try_plan_pass(
+        &mut self,
+        zh: &[f64],
+        zl: &[f64],
+        tol: f64,
+        hmax: f64,
+        orders: &[usize],
+        cost: &impl Fn(usize) -> f64,
+        dropped: &mut Vec<usize>,
+    ) -> Result<OrderChoice, SegmentError> {
+        let mut ks = orders.to_vec();
+        ks.sort_unstable();
+        ks.dedup();
+        loop {
+            match self.try_plan_segments_auto(zh, zl, tol, hmax, &ks, cost) {
+                Err(e) if droppable(&e.path.failure) && ks.len() > 1 => {
+                    ks.retain(|&k| k != e.kt);
+                    dropped.push(e.kt);
+                }
+                r => return r,
+            }
+        }
     }
 }
 
