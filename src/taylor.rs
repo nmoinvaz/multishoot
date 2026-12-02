@@ -132,6 +132,55 @@ impl OrderChoice {
         };
         (lo..=hi).collect()
     }
+
+    /// The candidates of an edge pass after a pass whose kept order is its lowest or highest candidate: every order
+    /// from kt - d to kt (not below 2), or from kt to kt + d (below `cap`), d = max(2, kt / 4); None when the kept
+    /// order is between two candidates, or at a bound it cannot pass. [`OrderChoice::refined_orders`] reaches past the
+    /// lowest candidate only as far as the spacing above it, so a cost that keeps falling toward low orders (steps
+    /// that grow slowly as the order falls) has its least below that range, and the edge passes follow it there.
+    pub fn edge_orders(&self, cap: usize) -> Option<Vec<usize>> {
+        let (lo, hi) = (self.candidates.first()?.kt, self.candidates.last()?.kt);
+        let d = (self.kt / 4).max(2);
+        if self.kt == lo && self.kt > 2 {
+            Some((self.kt.saturating_sub(d).max(2)..=self.kt).collect())
+        } else if self.kt == hi && self.kt + 1 < cap {
+            Some((self.kt..=(self.kt + d).min(cap - 1)).collect())
+        } else {
+            None
+        }
+    }
+}
+
+/// The result of the order search ([`crate::Shooting::try_plan_order_search`]): the order kept, every pass's choice in
+/// the order the passes ran, and the orders dropped because a path failed at them, in the order they were dropped
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrderSearch {
+    pub kt: usize,
+    pub passes: Vec<OrderChoice>,
+    pub dropped: Vec<usize>,
+}
+
+/// The candidates of the pass after `last` in an order search ([`crate::Shooting::try_plan_order_search`]): its refined
+/// orders (`refined`) or its edge orders (None when it has none), without the orders at or above `cap` other than the
+/// order `last` kept. Both sets hold that order, so the pass's choice never costs more than `last`'s.
+pub(crate) fn next_orders(last: &OrderChoice, refined: bool, cap: usize) -> Option<Vec<usize>> {
+    let ks = if refined {
+        last.refined_orders()
+    } else {
+        last.edge_orders(cap)?
+    };
+    Some(ks.into_iter().filter(|&k| k < cap || k == last.kt).collect())
+}
+
+/// Whether a path's failure drops its order from an order search: a Taylor coefficient that is not finite, or a step
+/// of zero, where tol over the coefficients' size underflows; both come first at the highest orders, whose
+/// coefficients are the largest near a singularity
+pub(crate) fn droppable(f: &PathFailure) -> bool {
+    match *f {
+        PathFailure::Coefficient { .. } => true,
+        PathFailure::Step { h } => h == 0.0,
+        PathFailure::Stall { .. } => false,
+    }
 }
 
 /// The largest n with `n c <= budget` in f64, for c positive and finite: a path of more steps than that costs more
@@ -503,6 +552,67 @@ mod tests {
         let lo = QD::new(y, -0.5 * (y - dn), 0.0, 0.0);
         let aq = QD::from_dd(DD::from_f64(a));
         (powi_qd(lo, k) - aq).to_dd().hi <= 0.0 && (powi_qd(hi, k) - aq).to_dd().hi > 0.0
+    }
+
+    /// a choice that kept `kt` of the candidates `ks`
+    fn choice(kt: usize, ks: &[usize]) -> OrderChoice {
+        let candidates = ks
+            .iter()
+            .map(|&k| OrderCost {
+                kt: k,
+                steps: Some(vec![1]),
+                cost: Some(k as f64),
+            })
+            .collect();
+        OrderChoice { kt, candidates }
+    }
+
+    /// whether a pass's candidates hold the order kept before it and no other order at or above the cap
+    fn holds_kept(ks: &[usize], kt: usize, cap: usize) -> bool {
+        ks.contains(&kt) && ks.iter().all(|&k| k < cap || k == kt)
+    }
+
+    /// (refined, kept, candidates, cap, next orders)
+    type Next = (bool, usize, &'static [usize], usize, &'static [usize]);
+
+    /// the cases of `next_orders`: 12 kept of 4 and 12 with 8
+    /// dropped below it, 12 kept as the lowest of 12 and 16 with 10 dropped, and 12 or 16 kept of 8, 12 and 16 with
+    /// 40 dropped above, where the cap removes nothing
+    const NEXT: [Next; 4] = [
+        (true, 12, &[4, 12], 8, &[5, 6, 7, 12]),
+        (false, 12, &[12, 16], 10, &[9, 12]),
+        (true, 12, &[8, 12, 16], 40, &[9, 10, 11, 12, 13, 14, 15]),
+        (false, 16, &[8, 12, 16], 40, &[16, 17, 18, 19, 20]),
+    ];
+
+    /// Pass, written before the first run: each case's next orders are as listed, and they hold the order kept and no
+    /// other order at or above the cap.
+    #[test]
+    fn next_orders_keep_the_kept_order() {
+        for (refined, kt, ks, cap, want) in NEXT {
+            let got = next_orders(&choice(kt, ks), refined, cap).unwrap();
+            assert_eq!(got, want, "kept {kt} of {ks:?}, cap {cap}");
+            assert!(holds_kept(&got, kt, cap), "kept {kt} of {ks:?}, cap {cap}: {got:?}");
+        }
+    }
+
+    /// The control of `next_orders_keep_the_kept_order`: the orders below the cap alone, without the order kept, must
+    /// fail `holds_kept` where an order below the kept one was dropped.
+    #[test]
+    fn next_orders_control_cap_alone_fails() {
+        for (refined, kt, ks, cap, _) in &NEXT[..2] {
+            let c = choice(*kt, ks);
+            let all = if *refined {
+                c.refined_orders()
+            } else {
+                c.edge_orders(*cap).unwrap()
+            };
+            let below: Vec<usize> = all.into_iter().filter(|&k| k < *cap).collect();
+            assert!(
+                !holds_kept(&below, *kt, *cap),
+                "control did not fire: kept {kt} of {ks:?}, cap {cap}"
+            );
+        }
     }
 
     /// Pass: the root is the correctly rounded one on every sample point.

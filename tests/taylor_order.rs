@@ -1,11 +1,13 @@
 //! The choice of the Taylor order (`Shooting::plan_segments_auto`) on the model problems `Rotor` and `Planted`, whose
 //! solutions are known in closed form: the order kept is the cost minimum among the candidates, the steps planned at
-//! it hold the planner's bound, and its bits are the same on every backend and in every thread pool.
+//! it hold the planner's bound, and its bits are the same on every backend and in every thread pool. The order search
+//! (`Shooting::try_plan_order_search`) makes its passes by its rules and reaches a least below its second pass.
 mod common;
 
 use common::{in_pool, max_diff, planted_z, Fnv, Planted, Rotor};
 use multishoot::lane::DV;
 use multishoot::taylor::{order_guess, step_cost, taylor_step, OrderChoice, Plan, STEP_COST_W};
+use multishoot::OrderSearch;
 use multishoot::{Equations, ExtraRow, Shooting, State, Work, DD};
 use multisolver::prec::nan_max;
 
@@ -405,4 +407,198 @@ fn auto_order_control_first_order_fails() {
         r.is_err()
     }
     assert!(fires::<Rotor<B>>() && fires::<Planted<B>>(), "control did not fire");
+}
+
+/// The order search on the model's exact solution from the ladder `Plan::candidate_orders(tol)` (cap 0.5), with the
+/// problem it leaves planned
+fn search<M: Model>(tol: f64, edge_passes: usize, cost: &dyn Fn(usize) -> f64) -> (Shooting<M, B>, OrderSearch) {
+    let mut sh = M::shooting();
+    let z = M::z(&sh);
+    let first = Plan::candidate_orders(tol);
+    let s = sh
+        .try_plan_order_search(&z[0], &z[1], tol, 0.5, &first, usize::MAX, true, edge_passes, cost)
+        .expect("the model plans at every order");
+    (sh, s)
+}
+
+/// The rules of a search's passes: the second is over the first's `refined_orders`, each later one over the
+/// `edge_orders` of the one before; it stops at the first pass past the second that keeps its starting order, or when
+/// `edge_orders` has none, or after `edge_passes`; and the order kept is the last pass's.
+fn check_passes(s: &OrderSearch, edge_passes: usize) -> Result<(), String> {
+    let ks = |c: &OrderChoice| c.candidates.iter().map(|x| x.kt).collect::<Vec<_>>();
+    if s.passes.len() < 2 || ks(&s.passes[1]) != s.passes[0].refined_orders() {
+        return Err("the second pass is not over the refined orders".into());
+    }
+    let n = s.passes.len();
+    for i in 2..n {
+        if Some(ks(&s.passes[i])) != s.passes[i - 1].edge_orders(usize::MAX) {
+            return Err(format!("pass {i} is not over the edge orders of pass {}", i - 1));
+        }
+        if i < n - 1 && s.passes[i].kt == s.passes[i - 1].kt {
+            return Err(format!("the search went on after pass {i} kept its starting order"));
+        }
+    }
+    let last = &s.passes[n - 1];
+    let ended =
+        n == edge_passes + 2 || last.edge_orders(usize::MAX).is_none() || (n > 2 && last.kt == s.passes[n - 2].kt);
+    if !ended {
+        return Err("the search stopped with an edge pass left to make".into());
+    }
+    if s.kt != last.kt {
+        return Err(format!("kept {} but the last pass kept {}", s.kt, last.kt));
+    }
+    Ok(())
+}
+
+/// The check of a search: its first pass is `plan_segments_auto`'s choice over the ladder, its passes follow
+/// `check_passes`, the order kept costs least over every candidate of every pass, and the problem is left at that
+/// order with the brute force's points, bit for bit.
+fn check_search<M: Model>(tol: f64, edge_passes: usize, cost: &dyn Fn(usize) -> f64) -> Result<(), String> {
+    let (sh, s) = search::<M>(tol, edge_passes, cost);
+    let (_, one) = choose::<M>(tol, 0.5, &Plan::candidate_orders(tol), cost);
+    if s.passes[0] != one {
+        return Err("the first pass is not plan_segments_auto's".into());
+    }
+    check_passes(&s, edge_passes)?;
+    check_least(&s)?;
+    let b = brute::<M>(tol, 0.5, &[s.kt]);
+    if sh.kt != s.kt || !same_points(&b[0].segs, &sh.segs) {
+        return Err(format!(
+            "the problem is not left at order {} with the brute force's points",
+            s.kt
+        ));
+    }
+    Ok(())
+}
+
+/// The order a search kept costs least over every candidate of every pass.
+fn check_least(s: &OrderSearch) -> Result<(), String> {
+    let kept = kept_cost(s.passes.last().unwrap());
+    let least = s
+        .passes
+        .iter()
+        .flat_map(|p| p.candidates.iter().filter_map(|c| c.cost))
+        .fold(f64::INFINITY, f64::min);
+    if kept != least {
+        return Err(format!("the order kept costs {kept} but a candidate costs {least}"));
+    }
+    Ok(())
+}
+
+/// whether two plans have the same points, bit for bit
+fn same_points(a: &[Vec<f64>], b: &[Vec<f64>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
+}
+
+/// a step cost of k^6, steep enough that the least cost lies below the orders the second pass tries
+fn k6(k: usize) -> f64 {
+    (k as f64).powi(6)
+}
+
+/// Pass, written before the first run: on Rotor and Planted at tol 1e-20 and 1e-32 with the default step cost, k^3
+/// and k^6, the order search (up to 8 edge passes) passes `check_search`.
+#[test]
+fn order_search_passes_follow_the_rules() {
+    let k3 = |k: usize| (k * k * k) as f64;
+    let costs: [(&str, &dyn Fn(usize) -> f64); 3] = [("default", &step_cost), ("k^3", &k3), ("k^6", &k6)];
+    let mut bad = Vec::new();
+    for tol in [1e-20, 1e-32] {
+        for (name, cost) in costs {
+            for (m, r) in [
+                ("Rotor", check_search::<Rotor<B>>(tol, 8, cost)),
+                ("Planted", check_search::<Planted<B>>(tol, 8, cost)),
+            ] {
+                if let Err(e) = r {
+                    bad.push(format!("{m} tol {tol:e} cost {name}: {e}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The controls of `check_passes`: Planted's search at tol 1e-20 with the cost k^3, which makes an edge pass after its
+/// second, must fail it with its second pass's candidates shifted up by one, and with its last pass dropped.
+#[test]
+fn order_search_control_wrong_passes_fail() {
+    let k3 = |k: usize| (k * k * k) as f64;
+    let (_, s) = search::<Planted<B>>(1e-20, 8, &k3);
+    assert!(check_passes(&s, 8).is_ok());
+    assert!(s.passes.len() > 2, "no edge pass to drop");
+    let mut shifted = s.clone();
+    for c in &mut shifted.passes[1].candidates {
+        c.kt += 1;
+    }
+    let mut short = s.clone();
+    short.passes.pop();
+    assert!(check_passes(&shifted, 8).is_err(), "control shifted did not fire");
+    assert!(check_passes(&short, 8).is_err(), "control short did not fire");
+}
+
+/// The controls of `check_least` and `same_points`: Rotor's search at tol 1e-20 with the default step cost must fail
+/// `check_least` with its last pass keeping a costlier candidate, and its plan with one point moved by an ulp must
+/// differ from its own.
+#[test]
+fn order_search_control_wrong_choice_fails() {
+    let (sh, s) = search::<Rotor<B>>(1e-20, 8, &step_cost);
+    assert!(check_least(&s).is_ok());
+    let mut dear = s.clone();
+    let last = dear.passes.last_mut().unwrap();
+    let kept = kept_cost(last);
+    last.kt = last
+        .candidates
+        .iter()
+        .find(|c| c.cost.is_some_and(|x| x > kept))
+        .expect("a costlier candidate")
+        .kt;
+    assert!(check_least(&dear).is_err(), "control costlier did not fire");
+    let mut moved = sh.segs.clone();
+    let p = &mut moved[0][1];
+    *p = p.next_up();
+    assert!(same_points(&sh.segs, &sh.segs));
+    assert!(!same_points(&sh.segs, &moved), "control moved did not fire");
+}
+
+/// Pass, written before the first run: with the step cost k^6 at tol 1e-20, where the least cost over orders 6 to
+/// 30 lies below the orders of the second pass (12 to 18 from the ladder's 15 and 19), the search with its edge
+/// passes keeps the brute force's least on Rotor and on Planted. The control: without edge passes it keeps another
+/// order on both.
+#[test]
+fn order_search_edges_reach_the_least() {
+    fn least<M: Model>(tol: f64) -> usize {
+        let b = brute::<M>(tol, 0.5, &(6..=30).collect::<Vec<_>>());
+        let cost = |p: &Planned| p.steps.iter().sum::<usize>() as f64 * k6(p.kt);
+        b.iter()
+            .min_by(|x, y| cost(x).total_cmp(&cost(y)).then(x.kt.cmp(&y.kt)))
+            .unwrap()
+            .kt
+    }
+    let tol = 1e-20;
+    let r = [
+        (
+            "Rotor",
+            least::<Rotor<B>>(tol),
+            search::<Rotor<B>>(tol, 8, &k6).1,
+            search::<Rotor<B>>(tol, 0, &k6).1,
+        ),
+        (
+            "Planted",
+            least::<Planted<B>>(tol),
+            search::<Planted<B>>(tol, 8, &k6).1,
+            search::<Planted<B>>(tol, 0, &k6).1,
+        ),
+    ];
+    for (name, best, with, without) in &r {
+        let second: Vec<usize> = with.passes[1].candidates.iter().map(|c| c.kt).collect();
+        println!(
+            "{name}: least {best}, search {} (edges), {} (no edges); second pass {second:?}",
+            with.kt, without.kt
+        );
+        assert!(*best < second[0], "{name}: the least is not below the second pass");
+        assert_eq!(with.kt, *best, "{name}: the search missed the least");
+        assert_ne!(without.kt, *best, "{name}: control did not fire");
+    }
 }

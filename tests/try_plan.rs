@@ -269,3 +269,66 @@ fn renode_returns_a_failed_path() {
     let err = (node_value(&to, &r, 1) - exact(0.004)).hi.abs();
     assert!(err > 1e-26, "control did not fire: error {err:e}");
 }
+
+/// the layout of `Branch` from y(0) = 1 - 2^-15, whose branch point is at 2^-31, to the node at 2^-32, halfway there
+fn near_branch() -> (Shooting<Branch, 1>, [Vec<f64>; 2]) {
+    let y0 = 1.0 - 2f64.powi(-15);
+    layout(&[0.0, 2f64.powi(-32)], &[y0, y0])
+}
+
+/// whether two plans have the same points, bit for bit
+fn same_points(a: &[Vec<f64>], b: &[Vec<f64>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
+}
+
+/// Pass, written before the first run: on `near_branch`, whose coefficients at x = 0 grow like 2^(31 k) and overflow
+/// f64 (or give a step of zero, tol over them underflowing) from about order 33 up, the order search over the
+/// candidates 8, 16 and 40 with its refined and edge passes plans: 40 is among the orders dropped, every order
+/// dropped is at least 30, the order kept is below every one of them, and the plan left is `try_plan_segments`' at
+/// that order, bit for bit, and not with one point moved by an ulp. The control: one pass of `try_plan_segments_auto`
+/// over the same candidates fails at order 40 with a coefficient that is not finite or a step of zero, so the
+/// dropping is what lets the search plan.
+#[test]
+fn order_search_drops_the_overflowing_orders() {
+    let (tol, hmax) = (1e-30, 0.1);
+    let (mut sh, z) = near_branch();
+    let s = sh
+        .try_plan_order_search(&z[0], &z[1], tol, hmax, &[8, 16, 40], usize::MAX, true, 8, step_cost)
+        .expect("the search plans");
+    let passes: Vec<Vec<usize>> = s
+        .passes
+        .iter()
+        .map(|p| p.candidates.iter().map(|c| c.kt).collect())
+        .collect();
+    println!("kept {}, dropped {:?}, passes {passes:?}", s.kt, s.dropped);
+    assert!(s.dropped.contains(&40), "{:?}", s.dropped);
+    assert!(s.dropped.iter().all(|&k| k >= 30 && s.kt < k), "{:?}", s.dropped);
+    assert_eq!(sh.kt, s.kt);
+    let (mut fixed, _) = near_branch();
+    fixed
+        .try_plan_segments(&z[0], &z[1], &Plan { kt: s.kt, tol, hmax })
+        .unwrap();
+    assert!(
+        same_points(&sh.segs, &fixed.segs),
+        "the search's plan differs from its order's"
+    );
+    let mut moved = fixed.segs.clone();
+    let p = &mut moved[0][1];
+    *p = p.next_up();
+    assert!(!same_points(&sh.segs, &moved), "control moved did not fire");
+
+    let (mut one, _) = near_branch();
+    let e = one
+        .try_plan_segments_auto(&z[0], &z[1], tol, hmax, &[8, 16, 40], step_cost)
+        .expect_err("control did not fire: order 40 planned");
+    println!("one pass: {e}");
+    let dropped = match e.path.failure {
+        PathFailure::Coefficient { .. } => true,
+        PathFailure::Step { h } => h == 0.0,
+        PathFailure::Stall { .. } => false,
+    };
+    assert!(e.kt == 40 && dropped, "{e}");
+}

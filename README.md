@@ -158,6 +158,7 @@ stays within roundoff of `sum |c_k| h^k`.
 | `Shooting::new`, `plan_segments` | a layout on increasing nodes, and every segment's steps planned from a state z, on rayon tasks |
 | `Shooting::plan_segments_auto`, `OrderChoice` | the segments planned at each candidate order, keeping the cheapest by step counts; `OrderChoice::refined_orders` gives a second pass |
 | `Shooting::try_plan_segments`, `try_plan_segments_auto`, `SegmentError` | the same, with a segment whose path fails returned as its index, order and `PathError` instead of a panic, the layout left as it was |
+| `Shooting::try_plan_order_search`, `OrderSearch`, `OrderChoice::edge_orders` | passes of `try_plan_segments_auto`: the ladder, the orders near its choice, then past the lowest or highest order kept while the cost keeps falling there; an order whose coefficients overflow or whose step underflows to zero is dropped and its pass made again |
 | `ExtraRow` | a linear condition `sum_i w_i z_i - rhs = 0`: a phase condition, a normalization, a pinned unknown |
 | `Shooting::off_node`, `off_right`, `off_global`, `row_block`, `row_extra` | the offsets of the unknowns and of the residual's rows |
 | `Shooting::block_inputs`, `block_target`, `block_state` | what block b reads, the node it is matched to, and the state it produces |
