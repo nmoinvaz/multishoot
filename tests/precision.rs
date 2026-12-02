@@ -153,8 +153,8 @@ fn hashes(sh: &Shooting<Planted<B>, B>, z8: &[Vec<f64>]) -> [u64; 4] {
 const REFERENCE: [u64; 4] = [
     0xe6e87e1b5a179335,
     0x71f836f4c615fda7,
-    0x2a443f3e943b018b,
-    0x8d90a6bb492d64e3,
+    0x7c138e7f548dd0b8,
+    0x879ee2073b8a59bc,
 ];
 
 /// The residual's bytes in every precision, and the quad-double Newton step's, at a fixed state with every part in
