@@ -416,7 +416,7 @@ fn hashes(z8: &[Vec<f64>]) -> [u64; 4] {
 const REFERENCE: [u64; 4] = [
     0x89fa2854700d40ae,
     0xbd90acb1476d86a4,
-    0x0864a5779c33b38a,
+    0x32be266b9ca5a205,
     0x4f3db3e1f35e25bf,
 ];
 

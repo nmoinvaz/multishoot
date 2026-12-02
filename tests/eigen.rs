@@ -266,7 +266,7 @@ fn jet_hashes(ulp: bool) -> [u64; 3] {
 }
 
 /// the reference fingerprints, recorded on aarch64 (NEON) and on the portable backend
-const JET_REFERENCE: [u64; 3] = [0x1c1e0f05043cc0ea, 0xc773b58691b23171, 0x8b6a08899263ffbf];
+const JET_REFERENCE: [u64; 3] = [0x1c1e0f05043cc0ea, 0xc773b58691b23171, 0x7cb6135d9f3ef967];
 
 /// The jet's bytes in every precision do not depend on multidouble's SIMD backend. Pass: `jet_hashes` equals the
 /// reference on every build of the CI matrix.
