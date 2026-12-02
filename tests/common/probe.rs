@@ -1,6 +1,6 @@
 //! Lane types made from and read as parts (value, tangents, jet coefficients) in octo-double, for the planted checks
 //! that run one code over every lane type the engine evaluates.
-use multidouble::native::{Oun, F8};
+use multidouble::native::{Dun, Oun, Qun, F8};
 use multidouble::od::OD;
 use multishoot::lane::{Dc, Dtn, Du, Fu, Fun, Jet, Lane, OJet, Ou, QJet, Qu, DV, OV, QV};
 use multishoot::Fl;
@@ -100,6 +100,8 @@ duals!(Du, "Du", Prec::Dd, vec![(1, 1.0, 1.0)]);
 duals!(Qu, "Qu", Prec::Qd, vec![(1, 1.0, 1.0)]);
 duals!(Ou, "Ou", Prec::Od, vec![(1, 1.0, 1.0)]);
 duals!(Oun<2>, "Oun<2>", Prec::Od, vec![(1, 1.0, 1.0), (1, 0.0, 1.0)]);
+duals!(Dun<2>, "Dun<2>", Prec::Dd, vec![(1, 1.0, 1.0), (1, 0.0, 1.0)]);
+duals!(Qun<2>, "Qun<2>", Prec::Qd, vec![(1, 1.0, 1.0), (1, 0.0, 1.0)]);
 
 /// a jet of four coefficients
 macro_rules! jets {

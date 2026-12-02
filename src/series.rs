@@ -390,14 +390,20 @@ impl PeriodicLu {
         if !T::TANGENT {
             return Fl::from_vt(&fv, &Fl::zero());
         }
-        let r = if coupled {
-            let dfv = d.apply::<DV>(&fv);
-            let od = Fl::<DV, B>([omega.tan(); B]);
-            (rhs.tan() - dfv * od) - kappa.tan() * fv
-        } else {
-            rhs.tan()
-        };
-        Fl::from_vt(&fv, &lu_t.solve_lanes(&r))
+        // one system per tangent: N on `Dun<N>`, one on every other double-double dual
+        let dfv = d.apply::<DV>(&fv);
+        let fd: Vec<Fl<DV, B>> = (0..T::NTD.max(1))
+            .map(|k| {
+                let r = if coupled {
+                    let od = Fl::<DV, B>([omega.tan_k(k); B]);
+                    (rhs.tan_k(k) - dfv * od) - kappa.tan_k(k) * fv
+                } else {
+                    rhs.tan_k(k)
+                };
+                lu_t.solve_lanes(&r)
+            })
+            .collect();
+        Fl::from_vt_n(&fv, &fd)
     }
 
     /// `solve` on complex tangents (`Dc`, the mode matrix's lanes; `None` for any other lane): the value by the
