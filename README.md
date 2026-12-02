@@ -283,13 +283,14 @@ series converges where the affine one need not, and the coefficients of a soluti
 recurrence loses digits on as a minimal solution, stay of order one. Its constants are not exact in double-double, so
 they are `LaneConst`s: a double-double constant caps a quad- or octo-double lane at 2^-106.
 
-A pointwise first-order system has a sonic point where one equation's coefficient of y' vanishes, as a wind's does
-where its speed meets the sound speed. `sonic_series` forms the solution's series there from y(0) and a guess of y_1.
-Order 1 is quadratic in y_1, with one root per branch through the point, and Newton's method from the guess takes the
-nearest. Each later order k is affine in y_k, with a coefficient that grows with k, and is singular at a resonance,
-which the result names. The system gives its residual series and which equations are singular. The number type is
-`DD` for constants or `Fl<T, B>` inside an endpoint map, so that a series about a point that depends on unknowns
-carries their tangents into the map.
+A pointwise first-order system has a sonic point where one equation's coefficient of y' vanishes, as a wind's does where
+its speed meets the sound speed. `sonic_series` forms the solution's series there from y(0) and a guess of y_1. Order 1
+is quadratic in y_1, with one root per branch through the point, and Newton's method from the guess takes the nearest.
+Each later order k is affine in y_k, with a coefficient that grows with k, and is singular at a resonance, which the
+result names. That coefficient is formed from a step of y_k the size of the order's residual, so that a series whose
+coefficients grow like C^k keeps its digits past the 32 / log10 C orders where a unit step loses them. The system gives
+its residual series and which equations are singular. The number type is `DD` for constants or `Fl<T, B>` inside an
+endpoint map, so that a series about a point that depends on unknowns carries their tangents into the map.
 
 ### Fast path
 
