@@ -250,6 +250,7 @@ precision reads its leading parts, so the projected rows are exact to the precis
 |---|---|
 | `PeriodicLu` | the factors of ω D + diag κ at the double-double values, the preconditioner of one order of a series at a singular end, with those of a mode matrix's rate |
 | `PeriodicLu::solve` | that order's system in the lane's own arithmetic: refined in quad- and octo-double, a tangent (one, several, complex or f64) by the differentiated system, a jet order by order, the t-derivative ω D shifted by the rate |
+| `Derivative` | the D a solve applies: `DMat`, `DMatC` with its remainders on the quad- and octo-double lanes, or the caller's own, which may form the refinement residual on its own threads |
 | `PeriodicLu::solve_at`, `Refine` | `solve` for one jet order alone, bit for bit, for a series formed one order at a time; the refinement steps |
 | `series_lus` | the factors of every order's ω D + diag κ_k, k = 0..=K, from ω D formed once |
 | `Mobius` | the variable τ = t / t_l, t = (1 - w) / (1 + a w), of a series about w = 1 summed at w_l (τ = 1): w's coefficients, the products with w by a two-term recurrence, w^j d/dw (j = 0, 1, 2) as polynomials in τ, the sum at the node |

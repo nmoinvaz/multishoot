@@ -26,6 +26,10 @@
 //!   tangent by lambda times itself, the tangents by L + lambda (a real rate) or by the real form of the complex
 //!   system (a complex one).
 //!
+//! The solves apply D through a [`Derivative`]: the double-double matrix the factors were formed from ([`DMat`]), the
+//! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), or the caller's own, which
+//! may form the refinement residual on its own threads.
+//!
 //! The lanes' constants that are not exact in double-double (1/k, the coefficients of a change of variable) enter
 //! through [`crate::lane::LaneConst`]; the scaled variable x / 2^s that keeps a series' coefficients near one
 //! (multidouble's `dd::pow2_near`) and Horner's rule (`horner`) are multidouble's.
@@ -33,6 +37,7 @@
 use crate::control::Control;
 use crate::lane::{DMat, Dc, Lane, DV, OV, QV};
 use crate::mode::Rate;
+use crate::periodic::DMatC;
 use multidouble::dd::DD;
 use multidouble::field::{FieldSolve, Fl};
 use multidouble::linalg::{ld_for, DDLu};
@@ -53,6 +58,37 @@ pub struct Refine {
 impl Default for Refine {
     fn default() -> Self {
         Refine { qd: 2, od: 4 }
+    }
+}
+
+/// The derivative D that a periodic solve applies to its iterates ([`PeriodicLu::solve`], [`PeriodicLu::solve_at`]),
+/// in each lane's own arithmetic: the right-hand sides of tangents and jet orders, and the refinement residuals. The
+/// factors are those of its double-double matrix. [`DMat`] applies itself, and [`DMatC`] adds its remainders on the
+/// quad- and octo-double lanes.
+pub trait Derivative<const B: usize> {
+    /// D f in the lane T
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B>;
+
+    /// The residual rhs - (rate.shift(f, omega D f) + kappa f) of the refinement of quad- and octo-double values and
+    /// tangents (not jets). An implementation may form it another way, each lane vector on its own thread, say, but
+    /// must give these bits.
+    #[inline(always)]
+    fn residual<T: Lane>(&self, rhs: &Fl<T, B>, kappa: &Fl<T, B>, omega: T, f: &Fl<T, B>, rate: Rate) -> Fl<T, B> {
+        *rhs - (rate.shift(f, self.apply(f).mul_t(omega)) + *kappa * *f)
+    }
+}
+
+impl<const B: usize> Derivative<B> for DMat<B> {
+    #[inline(always)]
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        DMat::<B>::apply(self, f)
+    }
+}
+
+impl<const B: usize> Derivative<B> for DMatC<B> {
+    #[inline(always)]
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        DMatC::<B>::apply(self, f)
     }
 }
 
@@ -277,14 +313,20 @@ impl PeriodicLu {
     /// The solution f of (omega D + diag kappa) f = rhs in the lane T, omega and kappa the lane's (with their
     /// tangents or series), these factors the double-double values': refined to quad- or octo-double on those lanes,
     /// a tangent's system differentiated, a jet's orders in turn, at the rate of the factors (the t-derivative omega
-    /// D shifted by `Rate::shift`). d is the matrix the factors were formed from.
+    /// D shifted by `Rate::shift`). d applies the matrix the factors were formed from ([`Derivative`]).
     ///
     /// The values' solve reads only the leading two parts of omega and kappa through the factors, so a lane whose
     /// omega or kappa differs from the factored ones by more than the double-double rounding needs the refinement's
     /// steps to absorb it: the quad- and octo-double lanes refine, the double-double lanes take the factored matrix as
     /// theirs. A jet or an f64 lane at a nonzero rate panics (`Rate::shift` admits neither), and so does a tangent
     /// lane other than `Dc` at a complex rate, which its tangent cannot carry.
-    pub fn solve<T: Lane, const B: usize>(&self, d: &DMat<B>, omega: T, kappa: &Fl<T, B>, rhs: &Fl<T, B>) -> Fl<T, B> {
+    pub fn solve<T: Lane, const B: usize>(
+        &self,
+        d: &impl Derivative<B>,
+        omega: T,
+        kappa: &Fl<T, B>,
+        rhs: &Fl<T, B>,
+    ) -> Fl<T, B> {
         let lu = &self.lu;
         let lu_t = match &self.lu_t {
             Some(t) if !self.unshifted() => t,
@@ -313,7 +355,7 @@ impl PeriodicLu {
         }
         if T::VAL_OD {
             return lu.solve_lanes_refine_t(lu_t, rhs, self.refine.od + T::TANGENT as usize, |f| {
-                *rhs - (rate.shift(f, d.apply(f).mul_t(omega)) + *kappa * *f)
+                d.residual(rhs, kappa, omega, f, rate)
             });
         }
         if T::NJ > 0 && T::VAL_QD {
@@ -334,7 +376,7 @@ impl PeriodicLu {
         }
         if T::VAL_QD {
             return lu.solve_lanes_refine_t(lu_t, rhs, self.refine.qd + T::TANGENT as usize, |f| {
-                *rhs - (rate.shift(f, d.apply(f).mul_t(omega)) + *kappa * *f)
+                d.residual(rhs, kappa, omega, f, rate)
             });
         }
         if T::NJ > 0 {
@@ -411,7 +453,7 @@ impl PeriodicLu {
     /// 2M x 2M real form at a complex one
     fn solve_dc<T: Lane, const B: usize>(
         &self,
-        d: &DMat<B>,
+        d: &impl Derivative<B>,
         lu_t: &DDLu,
         omega: T,
         kappa: &Fl<T, B>,
@@ -461,7 +503,7 @@ impl PeriodicLu {
     /// series formed one order at a time (`Equations::ORDER_BY_ORDER`); jet lanes at rate zero only.
     pub fn solve_at<T: Lane, const B: usize>(
         &self,
-        d: &DMat<B>,
+        d: &impl Derivative<B>,
         omega: &T,
         kappa: &Fl<T, B>,
         rhs: &Fl<T, B>,

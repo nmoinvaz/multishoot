@@ -1,14 +1,16 @@
-//! The periodic solves of a series at a singular end (`series::PeriodicLu`) on planted systems in every lane type, and
-//! a series at a regular singular point with coefficients periodic in theta against its closed form, alone and as the
-//! left end of a boundary-value problem solved by Newton's method.
+//! The periodic solves of a series at a singular end (`series::PeriodicLu`) on planted systems in every lane type, with
+//! the derivative's remainders (`DMatC`) and a caller's own refinement residual, and a series at a regular singular
+//! point with coefficients periodic in theta against its closed form, alone and as the left end of a boundary-value
+//! problem solved by Newton's method.
 mod common;
 
 use common::field;
 use common::probe::{rel_err, Probe};
 use multidouble::native::{Dun, Oun, Qun};
-use multishoot::lane::{BaseLane, Dc, Dtn, Du, Fu, Fun, Jet, OJet, Ou, QJet, Qu, DV, OV, QV};
-use multishoot::periodic::{dmat, sin_cos_grid, Parity};
-use multishoot::series::{PeriodicLu, Refine};
+use multidouble::od::OD;
+use multishoot::lane::{BaseLane, DMat, Dc, Dtn, Du, Fu, Fun, Jet, Lane, OJet, Ou, QJet, Qu, DV, OV, QV};
+use multishoot::periodic::{dmat, dmat_c, sin_cos_grid, DMatC, Parity};
+use multishoot::series::{Derivative, PeriodicLu, Refine};
 use multishoot::{Fl, Rate, DD};
 
 const B: usize = 2;
@@ -37,6 +39,19 @@ fn scalar<T: Probe>(v: f64, t: f64) -> T {
 /// every part of f (value, then the derivative parts).
 fn planted_solve<T: Probe>(parity: Parity, rate: Rate, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<f64> {
     let d = dmat::<B>(parity);
+    planted_solve_by::<T>(parity, rate, setup, &d, &d, &d)
+}
+
+/// `planted_solve` on the system whose derivative is `truth` (the right-hand side L f*), by the factors of `factor`
+/// and the solve's derivative `solver`
+fn planted_solve_by<T: Probe>(
+    parity: Parity,
+    rate: Rate,
+    setup: &dyn Fn(&mut PeriodicLu),
+    truth: &impl Derivative<B>,
+    factor: &DMat<B>,
+    solver: &impl Derivative<B>,
+) -> Vec<f64> {
     let np = T::parts().len();
     let parts =
         |f: &dyn Fn(usize, usize) -> DD| -> Vec<Fl<DV, B>> { (0..np).map(|p| field::<B>(|j| f(p, j))).collect() };
@@ -57,12 +72,12 @@ fn planted_solve<T: Probe>(parity: Parity, rate: Rate, setup: &dyn Fn(&mut Perio
     let k2 = T::make(&Fl::splat(DD::ONE), &parts(&|_, _| DD::from_f64(0.2)));
     let kappa = k1 + k2 / Fl::<T, B>::splat(DD::from_f64(7.0));
     let omega = scalar::<T>(1.3, 0.7);
-    let rhs = rate.shift(&fs, d.apply(&fs).mul_t(omega)) + kappa * fs;
+    let rhs = rate.shift(&fs, truth.apply(&fs).mul_t(omega)) + kappa * fs;
     let kv = kappa.val();
     let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
-    let mut lu = PeriodicLu::factor_rate(&d, omega.val().lane(0), &kd, rate).unwrap();
+    let mut lu = PeriodicLu::factor_rate(factor, omega.val().lane(0), &kd, rate).unwrap();
     setup(&mut lu);
-    let f = lu.solve(&d, omega, &kappa, &rhs);
+    let f = lu.solve(solver, omega, &kappa, &rhs);
     (0..=np).map(|p| rel_err(&T::get(&f, p), &T::get(&fs, p))).collect()
 }
 
@@ -81,9 +96,30 @@ macro_rules! over_lanes {
     };
 }
 
+/// (lane type, passes, errors) of `planted_solve_by` on every lane type of the list
+macro_rules! over_lanes_by {
+    ($parity:expr, $truth:expr, $factor:expr, $solver:expr; $($t:ty),*) => {
+        vec![$({
+            let e = planted_solve_by::<$t>($parity, Rate::ZERO, &|_| {}, $truth, $factor, $solver);
+            (<$t as Probe>::NAME, passes::<$t>(&e), e)
+        }),*]
+    };
+}
+
 /// every lane type the engine evaluates at rate zero
 fn all_lanes(parity: Parity, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<(&'static str, bool, Vec<f64>)> {
     over_lanes!(parity, Rate::ZERO, setup;
+        DV, QV, OV, Du, Qu, Ou, Dun<2>, Qun<2>, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>)
+}
+
+/// `all_lanes` on the system of the derivative `truth`, by the factors of `factor` and the solve's derivative `solver`
+fn all_lanes_by(
+    parity: Parity,
+    truth: &impl Derivative<B>,
+    factor: &DMat<B>,
+    solver: &impl Derivative<B>,
+) -> Vec<(&'static str, bool, Vec<f64>)> {
+    over_lanes_by!(parity, truth, factor, solver;
         DV, QV, OV, Du, Qu, Ou, Dun<2>, Qun<2>, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>)
 }
 
@@ -123,6 +159,123 @@ fn periodic_solve_control_unrefined_fails() {
             "control did not fire on {name}"
         );
     }
+}
+
+/// The planted solve of the systems whose derivative carries its entries' remainders (`dmat_c`, hi + lo + c on the
+/// quad- and octo-double lanes), by the factors of its double-double matrix and the `DMatC` as the solve's derivative,
+/// on the odd, even and full grids in every lane type at rate zero. Pass: as `periodic_solve_is_planted_in_every_lane`.
+#[test]
+fn periodic_solve_with_remainders_is_planted() {
+    for parity in [Parity::Odd, Parity::Even, Parity::Full] {
+        let dc = dmat_c::<B>(parity);
+        let r = all_lanes_by(parity, &dc, &dc.d, &dc);
+        show(&format!("remainders {parity:?}"), &r);
+        assert!(r.iter().all(|x| x.1), "{parity:?}: a lane type fails");
+    }
+}
+
+/// The control of `periodic_solve_with_remainders_is_planted`: the same systems solved with the double-double matrix
+/// as the derivative (the remainders dropped from the solve, kept in the system) must fail on the quad- and
+/// octo-double lanes, whose refinement converges to the other matrix's solution, about 2^-106 away.
+#[test]
+fn periodic_solve_control_remainders_dropped_fails() {
+    let dc = dmat_c::<B>(Parity::Odd);
+    let r = all_lanes_by(Parity::Odd, &dc, &dc.d, &dc.d);
+    show("remainders dropped", &r);
+    for name in ["QV", "OV", "Qu", "Ou", "Qun<2>", "Oun<2>", "QJet<4>", "OJet<4>"] {
+        assert!(
+            !r.iter().find(|x| x.0 == name).unwrap().1,
+            "control did not fire on {name}"
+        );
+    }
+}
+
+/// A derivative with the remainders whose refinement residual is formed one lane vector at a time
+/// (`DMat::apply_lane`), as a caller that spreads the B lane vectors over threads forms it; at rate zero. `Off` adds
+/// 2^-200 of the right-hand side to it, the control.
+struct ByLane<'a> {
+    dc: &'a DMatC<B>,
+    off: bool,
+}
+
+impl Derivative<B> for ByLane<'_> {
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        self.dc.apply(f)
+    }
+
+    fn residual<T: Lane>(&self, rhs: &Fl<T, B>, kappa: &Fl<T, B>, omega: T, f: &Fl<T, B>, rate: Rate) -> Fl<T, B> {
+        assert!(rate.is_zero(), "ByLane: rate zero only");
+        let r = Fl::<T, B>(std::array::from_fn(|b| {
+            let df = if DMatC::<B>::wide::<T>() {
+                self.dc.d.apply_lane(b, f) + self.dc.c.apply_lane(b, f)
+            } else {
+                self.dc.d.apply_lane(b, f)
+            };
+            rhs.0[b] - (df * omega + kappa.0[b] * f.0[b])
+        }));
+        if self.off {
+            r + rhs.muls(DD::from_f64(2f64.powi(-200)))
+        } else {
+            r
+        }
+    }
+}
+
+/// the parts of f that differ in any bit between the solve with the `DMatC` and with `ByLane` on the planted system
+/// of `planted_solve`, at rate zero, and the parts compared
+fn by_lane_differs<T: Probe>(off: bool) -> (usize, usize) {
+    let parity = Parity::Odd;
+    let dc = dmat_c::<B>(parity);
+    let np = T::parts().len();
+    let ts: Vec<Fl<DV, B>> = (0..np)
+        .map(|p| field::<B>(|j| sc(parity, j, 1).0.mul_f(0.1 * (p + 1) as f64)))
+        .collect();
+    let rhs =
+        T::make(&field::<B>(|j| sc(parity, j, 1).1 + DD::from_f64(0.2)), &ts) / Fl::<T, B>::splat(DD::from_f64(3.0));
+    let kappa = T::make(&field::<B>(|j| DD::from_f64(2.0) + sc(parity, j, 2).0.mul_f(0.3)), &ts)
+        / Fl::<T, B>::splat(DD::from_f64(7.0));
+    let omega = scalar::<T>(1.3, 0.7);
+    let kv = kappa.val();
+    let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
+    let lu = PeriodicLu::factor(&dc.d, omega.val().lane(0), &kd).unwrap();
+    let whole = lu.solve(&dc, omega, &kappa, &rhs);
+    let by = lu.solve(&ByLane { dc: &dc, off }, omega, &kappa, &rhs);
+    let mut differ = 0;
+    for p in 0..=np {
+        let (a, b) = (T::get(&whole, p), T::get(&by, p));
+        differ += a.iter().zip(&b).filter(|(x, y)| !same_od(x, y)).count();
+    }
+    (differ, (np + 1) * M)
+}
+
+/// whether two octo-doubles have the same bits in every part (a zero's sign included)
+fn same_od(a: &OD, b: &OD) -> bool {
+    a.x.iter().zip(&b.x).all(|(p, q)| p.to_bits() == q.to_bits())
+}
+
+/// A caller's refinement residual formed by lane vector gives the solve of the whole-field residual bit for bit on
+/// the refined lanes (QV, OV, Qu, Ou, Qun<2>, Oun<2>). Pass: no part differs in any bit.
+#[test]
+fn residual_by_lane_vector_is_bitwise() {
+    let r = [
+        by_lane_differs::<QV>(false),
+        by_lane_differs::<OV>(false),
+        by_lane_differs::<Qu>(false),
+        by_lane_differs::<Ou>(false),
+        by_lane_differs::<Qun<2>>(false),
+        by_lane_differs::<Oun<2>>(false),
+    ];
+    println!("parts that differ (QV, OV, Qu, Ou, Qun<2>, Oun<2>): {r:?}");
+    assert!(r.iter().all(|x| x.0 == 0), "{r:?}");
+}
+
+/// The control of `residual_by_lane_vector_is_bitwise`: the caller's residual off by 2^-200 of the right-hand side
+/// must change the octo-double solves, so the solve reads the caller's residual.
+#[test]
+fn residual_by_lane_vector_control_off_differs() {
+    let r = [by_lane_differs::<OV>(true), by_lane_differs::<Ou>(true)];
+    println!("control, residual off: parts that differ (OV, Ou): {r:?}");
+    assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
 }
 
 /// The planted solve at a real rate (Du, Qu, Ou, Dc) and a complex one (Dc), on the odd grid: the right-hand side's
