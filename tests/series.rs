@@ -1,12 +1,13 @@
 //! The periodic solves of a series at a singular end (`series::PeriodicLu`) on planted systems in every lane type, with
-//! the derivative's remainders (`DMatC`) and a caller's own refinement residual, and a series at a regular singular
-//! point with coefficients periodic in theta against its closed form, alone and as the left end of a boundary-value
-//! problem solved by Newton's method.
+//! the derivative's remainders (`DMatC`) and a caller's own refinement residual, the f64 lanes by the double-double
+//! factors (`f64_dd`), and a series at a regular singular point with coefficients periodic in theta against its closed
+//! form, alone and as the left end of a boundary-value problem solved by Newton's method.
 mod common;
 
 use common::field;
 use common::probe::{rel_err, Probe};
-use multidouble::native::{Dun, Oun, Qun};
+use multidouble::field::FieldSolve;
+use multidouble::native::{Dun, Oun, Qun, F8};
 use multidouble::od::OD;
 use multishoot::lane::{BaseLane, DMat, Dc, Dtn, Du, Fu, Fun, Jet, Lane, OJet, Ou, QJet, Qu, DV, OV, QV};
 use multishoot::periodic::{dmat, dmat_c, sin_cos_grid, DMatC, Parity};
@@ -275,6 +276,66 @@ fn residual_by_lane_vector_is_bitwise() {
 fn residual_by_lane_vector_control_off_differs() {
     let r = [by_lane_differs::<OV>(true), by_lane_differs::<Ou>(true)];
     println!("control, residual off: parts that differ (OV, Ou): {r:?}");
+    assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
+}
+
+/// the f64 parts of an f64 lane's solve (value, then tangents) that differ from the double-double factors' solves of
+/// its right-hand sides rounded to f64 (the tangents' right-hand sides formed in f64 as the solve forms them), with or
+/// without `f64_dd`, and the parts compared
+fn f64_dd_differs<T: Probe>(f64_dd: bool) -> (usize, usize) {
+    let parity = Parity::Odd;
+    let d = dmat::<B>(parity);
+    let np = T::parts().len();
+    let ts: Vec<Fl<DV, B>> = (0..np)
+        .map(|p| field::<B>(|j| sc(parity, j, 1).0.mul_f(0.1 * (p + 1) as f64) + DD::from_f64(0.05)))
+        .collect();
+    let rhs =
+        T::make(&field::<B>(|j| sc(parity, j, 1).1 + DD::from_f64(0.2)), &ts) / Fl::<T, B>::splat(DD::from_f64(3.0));
+    let kappa = T::make(&field::<B>(|j| DD::from_f64(0.3) + sc(parity, j, 2).0.mul_f(0.2)), &ts)
+        / Fl::<T, B>::splat(DD::from_f64(7.0));
+    let omega = scalar::<T>(1.3, 0.7);
+    let kv = kappa.val();
+    let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
+    let mut lu = PeriodicLu::factor(&d, omega.val().lane(0), &kd).unwrap();
+    lu.f64_dd = f64_dd;
+    let f = lu.solve(&d, omega, &kappa, &rhs);
+    let fv = lu.lu().solve_lanes(&rhs.val());
+    let mut want: Vec<Vec<f64>> = vec![(0..M).map(|i| fv.get(i).hi).collect()];
+    let z = Fl::<DV, B>::zero();
+    let fv8 = Fl::<F8, B>::from_vt(&fv, &z);
+    let dfv = d.apply(&fv8);
+    for k in 0..np {
+        let r = (rhs.tan64(k) - dfv.mul_t(multidouble::dual::F8(omega.tan64(k)))) - kappa.tan64(k) * fv8;
+        let fd = lu.lu().solve_lanes(&r.val());
+        want.push((0..M).map(|i| fd.get(i).hi).collect());
+    }
+    let mut differ = 0;
+    for (p, w) in want.iter().enumerate() {
+        let got = T::get(&f, p);
+        differ += got
+            .iter()
+            .zip(w)
+            .filter(|(g, w)| g.x[0].to_bits() != w.to_bits())
+            .count();
+    }
+    (differ, (np + 1) * M)
+}
+
+/// With `f64_dd` the f64 lanes (Fu, Fun<2>) solve by the double-double factors and round: each value and tangent is
+/// the double-double solve of its right-hand side rounded to f64. Pass: no part differs in any bit.
+#[test]
+fn f64_dd_solves_by_the_double_double_factors() {
+    let r = [f64_dd_differs::<Fu>(true), f64_dd_differs::<Fun<2>>(true)];
+    println!("parts that differ (Fu, Fun<2>): {r:?}");
+    assert!(r.iter().all(|x| x.0 == 0), "{r:?}");
+}
+
+/// The control of `f64_dd_solves_by_the_double_double_factors`: by the factors' hi parts (the default) the parts
+/// must differ from the rounded double-double solves.
+#[test]
+fn f64_dd_control_hi_parts_differ() {
+    let r = [f64_dd_differs::<Fu>(false), f64_dd_differs::<Fun<2>>(false)];
+    println!("control, hi parts: parts that differ (Fu, Fun<2>): {r:?}");
     assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
 }
 

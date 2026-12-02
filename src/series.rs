@@ -28,7 +28,8 @@
 //!
 //! The solves apply D through a [`Derivative`]: the double-double matrix the factors were formed from ([`DMat`]), the
 //! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), or the caller's own, which
-//! may form the refinement residual on its own threads.
+//! may form the refinement residual on its own threads. The f64 lanes solve by the factors' hi parts, or by the
+//! double-double factors and round ([`PeriodicLu::f64_dd`]).
 //!
 //! The lanes' constants that are not exact in double-double (1/k, the coefficients of a change of variable) enter
 //! through [`crate::lane::LaneConst`]; the scaled variable x / 2^s that keeps a series' coefficients near one
@@ -105,6 +106,10 @@ pub struct PeriodicLu {
     lu_c: Option<DDLu>,
     rate: Rate,
     pub refine: Refine,
+    /// whether the f64 lanes solve by the double-double factors, their f64 right-hand sides exact in double-double,
+    /// and round the solution to f64, values and tangents alike; by the factors' hi parts in f64 otherwise (the
+    /// default)
+    pub f64_dd: bool,
     #[cfg(feature = "mutate")]
     control: Control,
 }
@@ -199,6 +204,7 @@ impl Base {
             lu_c,
             rate,
             refine: Refine::default(),
+            f64_dd: false,
             #[cfg(feature = "mutate")]
             control: Control::None,
         })
@@ -392,8 +398,8 @@ impl PeriodicLu {
         if T::VAL_F64 || T::TAN_F64 {
             assert!(self.rate.is_zero(), "PeriodicLu::solve: an f64 lane at a nonzero rate");
             // f64 values by the factors' hi parts, double-double values (Dtn) by the factors; f64 tangents by the
-            // hi parts, each tangent's differentiated system
-            let fv = if T::VAL_F64 {
+            // hi parts, each tangent's differentiated system; with f64_dd every solve by the factors, rounded
+            let fv = if T::VAL_F64 && !self.f64_dd {
                 lu.solve_lanes_hi(&rhs.val())
             } else {
                 lu.solve_lanes(&rhs.val())
@@ -412,7 +418,11 @@ impl PeriodicLu {
                 } else {
                     rhs.tan64(k)
                 };
-                let fd = lu_t.solve_lanes_hi(&r.val());
+                let fd = if self.f64_dd {
+                    lu_t.solve_lanes(&r.val())
+                } else {
+                    lu_t.solve_lanes_hi(&r.val())
+                };
                 for b in 0..B {
                     out.0[b].set_tan64(k, fd.0[b].hi);
                 }
