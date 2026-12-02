@@ -5,7 +5,7 @@ mod common;
 
 use common::field;
 use common::probe::{rel_err, Probe};
-use multidouble::native::Oun;
+use multidouble::native::{Dun, Oun, Qun};
 use multishoot::lane::{BaseLane, Dc, Dtn, Du, Fu, Fun, Jet, OJet, Ou, QJet, Qu, DV, OV, QV};
 use multishoot::periodic::{dmat, sin_cos_grid, Parity};
 use multishoot::series::{PeriodicLu, Refine};
@@ -83,7 +83,8 @@ macro_rules! over_lanes {
 
 /// every lane type the engine evaluates at rate zero
 fn all_lanes(parity: Parity, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<(&'static str, bool, Vec<f64>)> {
-    over_lanes!(parity, Rate::ZERO, setup; DV, QV, OV, Du, Qu, Ou, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>)
+    over_lanes!(parity, Rate::ZERO, setup;
+        DV, QV, OV, Du, Qu, Ou, Dun<2>, Qun<2>, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>)
 }
 
 fn show(label: &str, r: &[(&'static str, bool, Vec<f64>)]) {
@@ -98,9 +99,9 @@ fn show(label: &str, r: &[(&'static str, bool, Vec<f64>)]) {
 }
 
 /// The planted periodic solve on the odd, even and full grids (M = 16) in every lane type at rate zero: values,
-/// tangents (one, two, f64, complex) and jet coefficients. Pass: each part's error, relative to the planted part's
-/// largest, within its precision's bound (1e-27 double-double, 1e-57 quad-double, 1e-115 octo-double, 1e-11 f64),
-/// written before the first run; the systems' condition numbers are below 100.
+/// tangents (one, two in each precision, f64, complex) and jet coefficients. Pass: each part's error, relative to
+/// the planted part's largest, within its precision's bound (1e-27 double-double, 1e-57 quad-double, 1e-115
+/// octo-double, 1e-11 f64), written before the first run; the systems' condition numbers are below 100.
 #[test]
 fn periodic_solve_is_planted_in_every_lane() {
     for parity in [Parity::Odd, Parity::Even, Parity::Full] {
@@ -116,7 +117,7 @@ fn periodic_solve_is_planted_in_every_lane() {
 fn periodic_solve_control_unrefined_fails() {
     let r = all_lanes(Parity::Odd, &|lu| lu.refine = Refine { qd: 0, od: 0 });
     show("unrefined", &r);
-    for name in ["QV", "OV", "Qu", "Ou", "Oun<2>", "QJet<4>", "OJet<4>"] {
+    for name in ["QV", "OV", "Qu", "Ou", "Qun<2>", "Oun<2>", "QJet<4>", "OJet<4>"] {
         assert!(
             !r.iter().find(|x| x.0 == name).unwrap().1,
             "control did not fire on {name}"
@@ -268,13 +269,15 @@ mod controls {
 
     /// the right-hand sides of tangents and jet orders without the matrix's derivative fail
     /// `periodic_solve_is_planted_in_every_lane` on every lane type whose derivative parts the solve forms that way
-    /// (Du, Dc, the jets and the f64 tangents); the quad- and octo-double duals refine theirs, and the unrefined
-    /// control fails them
+    /// (Du, Dun<2>, Dc, the jets and the f64 tangents); the quad- and octo-double duals refine theirs, and the
+    /// unrefined control fails them
     #[test]
     fn coupling_dropped_fails_the_derivative_parts() {
         let r = all_lanes(Parity::Odd, &|lu| lu.set_control(Control::PeriodicCoupling));
         show("coupling dropped", &r);
-        for name in ["Du", "Dc", "Jet<4>", "QJet<4>", "OJet<4>", "Fu", "Fun<2>", "Dtn<2>"] {
+        for name in [
+            "Du", "Dun<2>", "Dc", "Jet<4>", "QJet<4>", "OJet<4>", "Fu", "Fun<2>", "Dtn<2>",
+        ] {
             assert!(
                 !r.iter().find(|x| x.0 == name).unwrap().1,
                 "control did not fire on {name}"
