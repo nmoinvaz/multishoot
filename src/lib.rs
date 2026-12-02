@@ -98,7 +98,7 @@ pub use multisolver;
 pub use multisolver::{Family, Jvp, Problem, ResidualJet};
 pub use projected::ProjectedRows;
 pub use relayout::Parities;
-pub use series::{series_lus, PeriodicLu, Refine};
+pub use series::{series_lus, Derivative, PeriodicLu, Refine};
 pub use shooting::{ExtraRow, SegmentError, Shooting};
 pub use sonic::{sonic_series, SeriesNum, SonicOpts, SonicSystem};
 pub use taylor::{OrderChoice, OrderCost, PathError, PathFailure, Plan};
