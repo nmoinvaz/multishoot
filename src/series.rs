@@ -24,7 +24,7 @@
 //! * a jet (`Jet`, `QJet`, `OJet`) order by order, L f_j = r_j - sum_{i=1..j} (omega_i D + diag kappa_i) f_(j-i);
 //! * at the growth rate lambda of a mode-matrix evaluation ([`crate::mode`]), whose t-derivative omega D shifts a
 //!   tangent by lambda times itself, the tangents by L + lambda (a real rate) or by the real form of the complex
-//!   system (a complex one).
+//!   system (a complex one, on `Dc` and on the two tangents of `Qun<2>` and `Oun<2>`, its real and imaginary parts).
 //!
 //! The solves apply D through a [`Derivative`]: the double-double matrix the factors were formed from ([`DMat`]), the
 //! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), or the caller's own, which
@@ -211,6 +211,26 @@ impl Base {
     }
 }
 
+/// the solution (f_re, f_im) of the 2M x 2M real form of the complex tangents' system by its factors, the right-hand
+/// side (re, im)
+fn solve_complex<const B: usize>(lu2: &DDLu, re: &Fl<DV, B>, im: &Fl<DV, B>) -> [Fl<DV, B>; 2] {
+    let m = 8 * B;
+    let (mut hh, mut ll) = (vec![0.0; m], vec![0.0; m]);
+    let mut b = vec![DD::ZERO; 2 * m];
+    for (part, f) in [re, im].into_iter().enumerate() {
+        f.store(&mut hh, &mut ll);
+        for i in 0..m {
+            b[part * m + i] = DD { hi: hh[i], lo: ll[i] };
+        }
+    }
+    lu2.solve(&mut b);
+    let part = |o: usize| {
+        let (h, l): (Vec<f64>, Vec<f64>) = b[o..o + m].iter().map(|v| (v.hi, v.lo)).unzip();
+        Fl::<DV, B>::load(&h, &l)
+    };
+    [part(0), part(m)]
+}
+
 /// The factors of the orders' systems L_k = omega D + diag kappa(k), k = 0..=order, at the double-double values, the
 /// diagonals from `kappa(k)` (M values each), at the rate (zero but for a mode-matrix evaluation), the orders on
 /// rayon tasks under `par`. omega D is formed once. An error names the lowest order whose factorization failed,
@@ -325,7 +345,7 @@ impl PeriodicLu {
     /// omega or kappa differs from the factored ones by more than the double-double rounding needs the refinement's
     /// steps to absorb it: the quad- and octo-double lanes refine, the double-double lanes take the factored matrix as
     /// theirs. A jet or an f64 lane at a nonzero rate panics (`Rate::shift` admits neither), and so does a tangent
-    /// lane other than `Dc` at a complex rate, which its tangent cannot carry.
+    /// lane other than `Dc`, `Qun<2>` and `Oun<2>` at a complex rate, which its tangents cannot carry.
     pub fn solve<T: Lane, const B: usize>(
         &self,
         d: &impl Derivative<B>,
@@ -358,6 +378,10 @@ impl PeriodicLu {
                 },
                 |r, x| *r - (d.apply(x).mul_t(om[0]) + k0 * *x),
             );
+        }
+        if (T::VAL_OD || T::VAL_QD) && T::NTD == 2 && self.rate.im.hi != 0.0 {
+            let steps = if T::VAL_OD { self.refine.od } else { self.refine.qd } + 1;
+            return self.solve_c2(d, omega, kappa, rhs, steps, rate);
         }
         if T::VAL_OD {
             return lu.solve_lanes_refine_t(lu_t, rhs, self.refine.od + T::TANGENT as usize, |f| {
@@ -435,7 +459,7 @@ impl PeriodicLu {
             }
             assert!(
                 self.rate.im.hi == 0.0,
-                "PeriodicLu::solve: a complex rate needs complex tangents (Dc)"
+                "PeriodicLu::solve: a complex rate needs complex tangents (Dc, Qun<2> or Oun<2>)"
             );
         }
         let fv = lu.solve_lanes(&rhs.val());
@@ -473,7 +497,6 @@ impl PeriodicLu {
         let kappa = (kappa as &dyn Any).downcast_ref::<Fl<Dc, B>>()?;
         let rhs = (rhs as &dyn Any).downcast_ref::<Fl<Dc, B>>()?;
         let omega = (&omega as &dyn Any).downcast_ref::<Dc>()?;
-        let m = 8 * B;
         let fv = self.lu.solve_lanes(&rhs.val());
         let (rr, ri) = if coupled {
             let dfv = d.apply::<DV>(&fv);
@@ -487,24 +510,47 @@ impl PeriodicLu {
         };
         let out = match &self.lu_c {
             Some(lu2) if !self.unshifted() => {
-                let (mut hh, mut ll) = (vec![0.0; m], vec![0.0; m]);
-                let mut b = vec![DD::ZERO; 2 * m];
-                for (part, f) in [&rr, &ri].into_iter().enumerate() {
-                    f.store(&mut hh, &mut ll);
-                    for i in 0..m {
-                        b[part * m + i] = DD { hi: hh[i], lo: ll[i] };
-                    }
-                }
-                lu2.solve(&mut b);
-                let part = |o: usize| {
-                    let (h, l): (Vec<f64>, Vec<f64>) = b[o..o + m].iter().map(|v| (v.hi, v.lo)).unzip();
-                    Fl::<DV, B>::load(&h, &l)
-                };
-                Fl::<Dc, B>::from_vri(&fv, &part(0), &part(m))
+                let [re, im] = solve_complex(lu2, &rr, &ri);
+                Fl::<Dc, B>::from_vri(&fv, &re, &im)
             }
             _ => Fl::<Dc, B>::from_vri(&fv, &lu_t.solve_lanes(&rr), &lu_t.solve_lanes(&ri)),
         };
         (&out as &dyn Any).downcast_ref::<Fl<T, B>>().copied()
+    }
+
+    /// `solve` on the quad- and octo-double lanes with two tangents (`Qun<2>`, `Oun<2>`) at a complex rate, the
+    /// tangents the real and imaginary parts of one complex tangent: `FieldSolve::solve_lanes_refine_t`'s refinement
+    /// with the two tangents solved together by the 2M x 2M real form, since the rate's imaginary part couples them
+    fn solve_c2<T: Lane, const B: usize>(
+        &self,
+        d: &impl Derivative<B>,
+        omega: T,
+        kappa: &Fl<T, B>,
+        rhs: &Fl<T, B>,
+        steps: usize,
+        rate: Rate,
+    ) -> Fl<T, B> {
+        let lu = &self.lu;
+        let lu2 = self
+            .lu_c
+            .as_ref()
+            .expect("PeriodicLu: no complex factors at a complex rate");
+        let unshifted = self.unshifted();
+        let step = |r: &Fl<T, B>| {
+            let (re, im) = (r.tan_k(0), r.tan_k(1));
+            let t = if unshifted {
+                [lu.solve_lanes(&re), lu.solve_lanes(&im)]
+            } else {
+                solve_complex(lu2, &re, &im)
+            };
+            Fl::<T, B>::from_vt_n(&lu.solve_lanes(&r.val()), &t)
+        };
+        let mut x = step(rhs);
+        for _ in 0..steps {
+            let r = d.residual(rhs, kappa, omega, &x, rate);
+            x = x + step(&r);
+        }
+        x
     }
 
     /// `solve` for the coefficient of order j of a jet lane alone, into coefficient j of f, whose coefficients below
