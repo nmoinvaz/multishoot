@@ -18,7 +18,7 @@
 //! exp(lambda t) g solves the linearized problem, so the winding number of det M along a closed contour counts the
 //! modes inside it (the argument principle).
 use crate::equations::{Equations, State};
-use crate::jacobian::Seed;
+use crate::jacobian::{map_items, Seed};
 use crate::lane::{BaseLane, Dc, Du, Lane, Ou, Qu, DV, OV, QV};
 use crate::shooting::Shooting;
 use multidouble::dd::DD;
@@ -260,11 +260,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             }
             out
         };
-        let cols: Vec<Vec<(DD, DD)>> = if par {
-            tasks.par_iter().map(column).collect()
-        } else {
-            tasks.iter().map(column).collect()
-        };
+        let cols: Vec<Vec<(DD, DD)>> = map_items(&tasks, par, column);
         let mut re = vec![vec![0.0; ld * n], vec![0.0; ld * n]];
         let mut im = vec![vec![0.0; ld * n], vec![0.0; ld * n]];
         let nf = E::NF;
@@ -379,11 +375,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             .filter(|t| !matches!(t.1, Seed::Global(_)))
             .collect();
         let column = |t: &(usize, Seed)| self.jac_column_at::<P>(z, &g, &prep, steps, *t);
-        let cols: Vec<Vec<P::Scalar>> = if par {
-            tasks.par_iter().map(column).collect()
-        } else {
-            tasks.iter().map(column).collect()
-        };
+        let cols: Vec<Vec<P::Scalar>> = map_items(&tasks, par, column);
         let mut c: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
         let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
         let put = |c: &mut [Vec<f64>], k: usize, v: P::Scalar| {
@@ -535,11 +527,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             }
             out
         };
-        let cols: Vec<[Vec<P::Scalar>; 2]> = if par {
-            tasks.par_iter().map(column).collect()
-        } else {
-            tasks.iter().map(column).collect()
-        };
+        let cols: Vec<[Vec<P::Scalar>; 2]> = map_items(&tasks, par, column);
         let mut re: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
         let mut im: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
         let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
