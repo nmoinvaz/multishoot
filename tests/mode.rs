@@ -1221,3 +1221,403 @@ mod real_controls {
         assert!(differ > 0, "control did not fire");
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the mode matrix at a complex rate in quad- and octo-double (`mode_matrix_c`)
+// ---------------------------------------------------------------------------------------------------------------
+
+use multishoot::multidouble::dual::Tangents;
+use multishoot::multidouble::native::{Oun, Qun};
+
+/// a precision and its lanes with two tangents
+trait TwoTangents {
+    type P: multishoot::Precision<multishoot::Native>;
+    type T: Lane + Tangents<V = <Self::P as multishoot::Precision<multishoot::Native>>::V>;
+}
+
+struct QuadC;
+struct OctoC;
+
+impl TwoTangents for QuadC {
+    type P = multishoot::Quad;
+    type T = Qun<2>;
+}
+
+impl TwoTangents for OctoC {
+    type P = multishoot::Octo;
+    type T = Oun<2>;
+}
+
+/// `mode_matrix_c` in C's precision and lanes at z (double-double parts) widened to its parts: (re, im, ld)
+fn complex_of<C: TwoTangents, E: Equations<B>, const B: usize>(
+    sh: &Shooting<E, B>,
+    z: &[Vec<f64>],
+    rate: Rate,
+) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, usize) {
+    let zp = multisolver::prec::widen(z, <C::P as multishoot::Precision<multishoot::Native>>::PARTS);
+    sh.mode_matrix_c::<C::P, C::T>(&parts(&zp), rate, true).unwrap()
+}
+
+/// (entries of `mode.mode_matrix_c` in C at the real rate lr whose real part differs in the bits of any part from
+/// `real.mode_matrix_real` in C's precision at lr, entries whose imaginary part is not zero)
+fn complex_real_differs<C: TwoTangents, E: Equations<B>, const B: usize>(
+    mode: &Shooting<E, B>,
+    real: &Shooting<E, B>,
+    z: &[Vec<f64>],
+    lr: f64,
+) -> (usize, usize) {
+    type Pr<C> = <C as TwoTangents>::P;
+    let parts_n = <Pr<C> as multishoot::Precision<multishoot::Native>>::PARTS;
+    let (re, im, ld) = complex_of::<C, E, B>(mode, z, Rate::new(DD::from_f64(lr), DD::ZERO));
+    let zp = multisolver::prec::widen(z, parts_n);
+    let (c, ldr) = real
+        .mode_matrix_real::<Pr<C>>(&parts(&zp), DD::from_f64(lr), true)
+        .unwrap();
+    assert_eq!((re.len(), im.len(), ld), (parts_n, parts_n, ldr));
+    let n = mode.off_global();
+    let (mut differ, mut nonzero) = (0, 0);
+    for j in 0..n {
+        for i in 0..n {
+            let k = j * ld + i;
+            if (0..parts_n).any(|q| re[q][k].to_bits() != c[q][k].to_bits()) {
+                differ += 1;
+            }
+            if (0..parts_n).any(|q| im[q][k] != 0.0) {
+                nonzero += 1;
+            }
+        }
+    }
+    (differ, nonzero)
+}
+
+/// `complex_real_differs` in C on the three layouts of `double_layouts_differ`, the complex build's layout changed by
+/// `planted` and `wave`
+fn complex_real_layouts<C: TwoTangents>(
+    lr: f64,
+    planted: impl Fn(&mut Shooting<Planted<PB>, PB>),
+    wave: impl Fn(&mut Shooting<Wave<WB>, WB>),
+) -> Vec<(&'static str, (usize, usize))> {
+    let (plain, zs) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    let z = perturbed(&zs, 1e-2);
+    let (mut plain_c, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    planted(&mut plain_c);
+    let (mut proj, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    project_and_scale(&mut proj);
+    let (mut proj_c, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    project_and_scale(&mut proj_c);
+    planted(&mut proj_c);
+    let (w, wz) = wave_problem(None);
+    let (mut w_c, _) = wave_problem(None);
+    wave(&mut w_c);
+    vec![
+        ("planted", complex_real_differs::<C, _, PB>(&plain_c, &plain, &z, lr)),
+        (
+            "planted, projected and scaled",
+            complex_real_differs::<C, _, PB>(&proj_c, &proj, &z, lr),
+        ),
+        ("wave", complex_real_differs::<C, _, WB>(&w_c, &w, &wz, lr)),
+    ]
+}
+
+/// The complex-rate mode matrix in quad- and octo-double (`mode_matrix_c`, `Qun<2>` and `Oun<2>` lanes) at real
+/// rates against the real-rate mode matrix in the same precision (`mode_matrix_real`, `Qu` and `Ou` lanes), on the
+/// three layouts of `double_layouts_differ` and the rates `REAL_RATES`: each tangent of a two-tangent lane takes the
+/// operations of the one tangent, and at a real rate `Rate::shift` shifts each alone. Pass: every entry of the real
+/// part equal in the bits of every part, and every entry of the imaginary part zero.
+#[test]
+fn complex_matrix_at_real_rates_is_the_real_matrix() {
+    for lr in REAL_RATES {
+        for (prec, rows) in [
+            ("quad", complex_real_layouts::<QuadC>(lr, |_| {}, |_| {})),
+            ("octo", complex_real_layouts::<OctoC>(lr, |_| {}, |_| {})),
+        ] {
+            for (name, (differ, nonzero)) in rows {
+                println!("{prec}, rate {lr}, {name}: {differ} entries differ, {nonzero} imaginary parts nonzero");
+                assert_eq!((differ, nonzero), (0, 0), "{prec}, rate {lr}, {name}");
+            }
+        }
+    }
+}
+
+/// the complex rates of the comparison with `Dc`: imaginary, complex, and 0.02 from one of the wave's zeros
+const COMPLEX_RATES: [(f64, f64); 5] = [(0.0, 0.25), (0.3, 0.2), (-0.4, 0.7), (1.1, -0.35), (0.62, 0.48)];
+
+/// (rel_gap of the real parts, rel_gap of the imaginary parts) of `c_sh.mode_matrix_c` in C against
+/// `dc_sh.mode_matrix` (`Dc`) at the rate lr + i li, both read and differenced in double-double
+fn complex_dc_gap<C: TwoTangents, E: Equations<B>, const B: usize>(
+    c_sh: &Shooting<E, B>,
+    dc_sh: &Shooting<E, B>,
+    z: &[Vec<f64>],
+    (lr, li): (f64, f64),
+) -> (f64, f64) {
+    let rate = Rate::new(DD::from_f64(lr), DD::from_f64(li));
+    let (re, im, ld) = complex_of::<C, E, B>(c_sh, z, rate);
+    let mm = dc_sh.mode_matrix(&parts(z), rate, true).unwrap();
+    assert_eq!(ld, mm.ld);
+    let n = dc_sh.off_global();
+    (
+        rel_gap::<multishoot::Double>(&re, &mm.re, n, ld),
+        rel_gap::<multishoot::Double>(&im, &mm.im, n, ld),
+    )
+}
+
+/// The largest of `complex_dc_gap`'s two gaps in C over `COMPLEX_RATES`, on the planted problem plain and projected
+/// and scaled at z* perturbed by 1e-2, and on the wave, the complex build's layout changed by `planted` and `wave`
+fn complex_dc_worst<C: TwoTangents>(
+    planted: impl Fn(&mut Shooting<Planted<PB>, PB>),
+    wave: impl Fn(&mut Shooting<Wave<WB>, WB>),
+) -> Vec<(&'static str, f64)> {
+    let (plain, zs) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    let z = perturbed(&zs, 1e-2);
+    let (mut plain_c, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    planted(&mut plain_c);
+    let (mut proj, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    project_and_scale(&mut proj);
+    let (mut proj_c, _) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    project_and_scale(&mut proj_c);
+    planted(&mut proj_c);
+    let (w, wz) = wave_problem(None);
+    let (mut w_c, _) = wave_problem(None);
+    wave(&mut w_c);
+    let worst = |f: &dyn Fn((f64, f64)) -> (f64, f64)| {
+        COMPLEX_RATES
+            .iter()
+            .map(|&r| f(r))
+            .fold(0.0f64, |a, (x, y)| a.max(x).max(y))
+    };
+    vec![
+        (
+            "planted",
+            worst(&|r| complex_dc_gap::<C, _, PB>(&plain_c, &plain, &z, r)),
+        ),
+        (
+            "planted, projected and scaled",
+            worst(&|r| complex_dc_gap::<C, _, PB>(&proj_c, &proj, &z, r)),
+        ),
+        ("wave", worst(&|r| complex_dc_gap::<C, _, WB>(&w_c, &w, &wz, r))),
+    ]
+}
+
+/// The complex-rate mode matrix in quad- and octo-double against `mode_matrix` (`Dc` lanes, double-double) at the
+/// complex rates `COMPLEX_RATES`, on the planted problem plain and projected and scaled and on the wave: the Taylor
+/// steps, the truncation and the inputs are the same, so the two differ by double-double's rounding of the entries,
+/// as `real_rate_matrix_quad_agrees_with_double` finds at real rates. Pass: max |M_c - M_dc| / max |M_dc| at most
+/// 1e-28 on the real and on the imaginary parts, at every rate and layout.
+#[test]
+fn complex_matrix_agrees_with_dc() {
+    for (prec, rows) in [
+        ("quad", complex_dc_worst::<QuadC>(|_| {}, |_| {})),
+        ("octo", complex_dc_worst::<OctoC>(|_| {}, |_| {})),
+    ] {
+        for (name, g) in rows {
+            println!("{prec} against Dc, {name}: worst relative gap {g:.2e}");
+            assert!(g <= 1e-28, "{prec}, {name}: {g:e}");
+        }
+    }
+}
+
+/// the rate of the analyticity check, few bits so that the rate plus or minus 2^-100 is a double-double
+const ANALYTIC_RATE: (f64, f64) = (0.3125, 0.1875);
+
+/// sqrt of the sum over the wave's mode matrix entries (both parts) of |S(lambda + h) + S(lambda - h) - 2 S(lambda)|^2,
+/// h = 2^e along the real axis about `ANALYTIC_RATE`, formed in f64 from the leading part of each entry's second
+/// difference: in octo-double from `mode_matrix_c` (`Oun<2>`) with `octo`, else in double-double from `mode_matrix`
+fn second_difference(e: i32, octo: bool) -> f64 {
+    let (sh, z) = wave_problem(None);
+    let (lr, li) = ANALYTIC_RATE;
+    let h = 2f64.powi(e);
+    let rate = |d: f64| Rate::new(DD { hi: lr, lo: d }, DD::from_f64(li));
+    let n = sh.off_global();
+    let mut s = 0.0;
+    if octo {
+        use multishoot::{Native, Octo, Precision};
+        let [p, m, c] = [h, -h, 0.0].map(|d| complex_of::<OctoC, _, WB>(&sh, &z, rate(d)));
+        let at =
+            |a: &[Vec<f64>], k: usize| <Octo as Precision<Native>>::new(&a.iter().map(|q| q[k]).collect::<Vec<_>>());
+        for part in 0..2 {
+            let pick = |x: &(Vec<Vec<f64>>, Vec<Vec<f64>>, usize)| if part == 0 { x.0.clone() } else { x.1.clone() };
+            let (pp, mm, cc) = (pick(&p), pick(&m), pick(&c));
+            for j in 0..n {
+                for i in 0..n {
+                    let k = j * p.2 + i;
+                    let d2 = (at(&pp, k) + at(&mm, k)) - (at(&cc, k) + at(&cc, k));
+                    let v = <Octo as Precision<Native>>::part(d2, 0);
+                    s += v * v;
+                }
+            }
+        }
+    } else {
+        let [p, m, c] = [h, -h, 0.0].map(|d| sh.mode_matrix(&parts(&z), rate(d), true).unwrap());
+        let at = |a: &[Vec<f64>], k: usize| DD {
+            hi: a[0][k],
+            lo: a[1][k],
+        };
+        for (pp, mm, cc) in [(&p.re, &m.re, &c.re), (&p.im, &m.im, &c.im)] {
+            for j in 0..n {
+                for i in 0..n {
+                    let k = j * p.ld + i;
+                    let d2 = (at(pp, k) + at(mm, k)) - (at(cc, k) + at(cc, k));
+                    s += d2.hi * d2.hi;
+                }
+            }
+        }
+    }
+    s.sqrt()
+}
+
+/// The octo-double mode matrix at a complex rate is analytic in the rate to its own rounding: on the wave about
+/// `ANALYTIC_RATE`, the second difference along the real axis at h = 2^-100, 2^-99 and 2^-98 is h^2 times the second
+/// derivative (about 1e-60 of the entries) while the rounding is about 2^-418 of them, so each doubling of h scales
+/// it by 4. Pass: both ratios within 1e-9 of 4. The control: the same second differences of `mode_matrix` (`Dc`,
+/// double-double), whose rounding (about 2^-106 of the entries) is far above h^2 S'', must miss 4 by more than 1e-9
+/// in at least one ratio.
+#[test]
+fn complex_octo_matrix_is_analytic_in_the_rate() {
+    for octo in [true, false] {
+        let f: Vec<f64> = [-100, -99, -98].iter().map(|&e| second_difference(e, octo)).collect();
+        let r = [f[1] / f[0], f[2] / f[1]];
+        let name = if octo {
+            "octo-double"
+        } else {
+            "control, double-double (Dc)"
+        };
+        println!(
+            "{name}: second differences {:.3e} {:.3e} {:.3e}, ratios {:.12} {:.12}",
+            f[0], f[1], f[2], r[0], r[1]
+        );
+        let near = r.iter().all(|x| (x - 4.0).abs() <= 1e-9);
+        if octo {
+            assert!(near, "{r:?}");
+        } else {
+            assert!(!near, "control did not fire: {r:?}");
+        }
+    }
+}
+
+/// The FNV-1a hash of every part of both parts of the planted problem's octo-double mode matrix at a complex rate
+/// (`mode_matrix_c`, `Oun<2>`) at z* perturbed by 1e-2
+fn complex_octo_hash(rate: Rate, par: bool) -> u64 {
+    let (sh, zs) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    let z = multisolver::prec::widen(&perturbed(&zs, 1e-2), 8);
+    let (re, im, _) = sh
+        .mode_matrix_c::<multishoot::Octo, Oun<2>>(&parts(&z), rate, par)
+        .unwrap();
+    let mut h = Fnv::new();
+    re.iter().chain(&im).flatten().for_each(|&v| h.f64(v));
+    h.0
+}
+
+/// the reference hash, recorded on aarch64 (NEON) and on the portable backend
+const MODE_C_REFERENCE: u64 = 0xc627bde7373d22c2;
+
+/// The planted problem's octo-double mode matrix at a complex rate. Pass: its FNV-1a hash equals the reference on
+/// every SIMD backend of the CI matrix, with the columns in parallel or in sequence.
+#[test]
+fn complex_octo_bytes_match_reference() {
+    let h = complex_octo_hash(hash_rate(), true);
+    println!("octo-double complex mode matrix hash {h:#018x}");
+    assert_eq!(
+        h, MODE_C_REFERENCE,
+        "the octo-double mode matrix's bytes differ from the reference"
+    );
+    assert_eq!(
+        complex_octo_hash(hash_rate(), false),
+        MODE_C_REFERENCE,
+        "the sequential octo-double mode matrix's bytes differ"
+    );
+}
+
+/// The control of `complex_octo_bytes_match_reference`: one ulp of the rate's imaginary part must change the hash.
+#[test]
+fn complex_octo_bytes_control_one_ulp_differs() {
+    let mut r = hash_rate();
+    r.im.hi = f64::from_bits(r.im.hi.to_bits() + 1);
+    assert_ne!(
+        complex_octo_hash(r, true),
+        complex_octo_hash(hash_rate(), true),
+        "control did not fire"
+    );
+}
+
+/// `mode_matrix_c` refuses lanes that do not carry two tangents
+#[test]
+fn complex_matrix_refuses_other_tangent_counts() {
+    let (sh, zs) = Planted::<PB>::shooting(&NODES, 30, 1e-32);
+    let z = multisolver::prec::widen(&zs, 8);
+    let r = sh.mode_matrix_c::<multishoot::Octo, Oun<4>>(&parts(&z), hash_rate(), false);
+    assert!(r.is_err());
+}
+
+#[cfg(feature = "mutate")]
+mod complex_controls {
+    use super::*;
+    use multishoot::control::Control;
+
+    /// the real and imaginary parts read from each other's tangents: the real-rate identity fails on every layout
+    #[test]
+    fn tangent_order_fails_the_real_rate_identity() {
+        for (prec, rows) in [
+            (
+                "quad",
+                complex_real_layouts::<QuadC>(
+                    0.3,
+                    |s| s.set_control(Control::TangentOrder),
+                    |s| s.set_control(Control::TangentOrder),
+                ),
+            ),
+            (
+                "octo",
+                complex_real_layouts::<OctoC>(
+                    0.3,
+                    |s| s.set_control(Control::TangentOrder),
+                    |s| s.set_control(Control::TangentOrder),
+                ),
+            ),
+        ] {
+            for (name, (differ, nonzero)) in rows {
+                println!("control, {prec}, tangents swapped, {name}: {differ} differ, {nonzero} imaginary nonzero");
+                assert!(differ > 0 && nonzero > 0, "{prec}, {name}: control did not fire");
+            }
+        }
+    }
+
+    /// the complex build with the rate's real part only (`Control::RateReal`): the comparison with `Dc` at the full
+    /// rate fails on every layout
+    #[test]
+    fn rate_real_fails_the_dc_comparison() {
+        for (prec, rows) in [
+            (
+                "quad",
+                complex_dc_worst::<QuadC>(
+                    |s| s.set_control(Control::RateReal),
+                    |s| s.set_control(Control::RateReal),
+                ),
+            ),
+            (
+                "octo",
+                complex_dc_worst::<OctoC>(
+                    |s| s.set_control(Control::RateReal),
+                    |s| s.set_control(Control::RateReal),
+                ),
+            ),
+        ] {
+            for (name, g) in rows {
+                println!("control, {prec}, real part of the rate only, {name}: worst gap {g:.2e}");
+                assert!(g > 1e-28, "{prec}, {name}: control did not fire");
+            }
+        }
+    }
+
+    /// the real and imaginary parts swapped: the comparison with `Dc` fails on every layout
+    #[test]
+    fn tangent_order_fails_the_dc_comparison() {
+        let rows = complex_dc_worst::<OctoC>(
+            |s| s.set_control(Control::TangentOrder),
+            |s| s.set_control(Control::TangentOrder),
+        );
+        for (name, g) in rows {
+            println!("control, octo, tangents swapped, {name}: worst gap {g:.2e}");
+            assert!(g > 1e-28, "{name}: control did not fire");
+        }
+    }
+}
