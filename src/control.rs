@@ -41,7 +41,8 @@ pub enum Control {
     /// zero
     JetTangentKeep,
     /// the multi-tangent Jacobian (`Shooting::jacobian_tangents`) with each evaluation's tangents read in reverse
-    /// order, so that its columns land in one another's places
+    /// order, so that its columns land in one another's places; in `Shooting::mode_matrix_c`, the real and imaginary
+    /// parts read from each other's tangents
     TangentOrder,
     /// the order choice (`Shooting::plan_segments_auto`) keeping its lowest candidate order whatever the estimates,
     /// planned in full; the candidates' estimates are reported as without it
