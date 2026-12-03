@@ -8,8 +8,9 @@
 //! recursion through `Work::rate` and in the endpoint maps through their preparation
 //! ([`Equations::prepare_rate`]). The engine evaluates the linearization with complex tangents (multidouble's
 //! `Dc`), so lambda may be complex; at a real lambda also with the real tangents of any precision
-//! ([`Shooting::mode_matrix_real`]: `Du`, `Qu`, `Ou`), for a determinant whose near-null direction lies below
-//! double-double's rounding of the entries.
+//! ([`Shooting::mode_matrix_real`]: `Du`, `Qu`, `Ou`), and at a complex one with two tangents in quad- or
+//! octo-double as its real and imaginary parts ([`Shooting::mode_matrix_c`]: `Qun<2>`, `Oun<2>`), for a determinant
+//! or a resolvent whose near-null direction lies below double-double's rounding of the entries.
 //!
 //! The mode matrix M(lambda) is that linearization over the block rows and the unknowns that are not globals: the
 //! globals (an eigenvalue, a period) and the extra rows (phase conditions) belong to the background and are held
@@ -21,8 +22,10 @@ use crate::jacobian::Seed;
 use crate::lane::{BaseLane, Dc, Du, Lane, Ou, Qu, DV, OV, QV};
 use crate::shooting::Shooting;
 use multidouble::dd::DD;
+use multidouble::dual::Tangents;
 use multidouble::field::Fl;
 use multidouble::linalg::{clu_logdet, ld_for};
+use multidouble::native::{Oun, Qun};
 use multidouble::od::OD;
 use multidouble::precision::{Double, Precision};
 use multidouble::qd::QD;
@@ -58,7 +61,9 @@ impl Rate {
     /// unchanged. It is dx itself on lanes without a tangent and at rate zero, bit for bit. A real rate shifts the
     /// tangent of a dual in double-, quad- or octo-double (`Du`, `Qu`, `Ou`: d += lr d in the lane's precision, the
     /// rate entering exactly) and a complex one a complex tangent (`Dc`: re += lr re - li im, im += lr im + li re).
-    /// Every other lane with a nonzero rate panics.
+    /// The quad- and octo-double duals with two tangents (`Qun<2>`, `Oun<2>`) take a real rate on each tangent as
+    /// `Qu` and `Ou` take it, and a complex one as the real and imaginary parts of one complex tangent, as `Dc` does
+    /// ([`Shooting::mode_matrix_c`]). Every other lane with a nonzero rate panics.
     pub fn shift<T: Lane, const B: usize>(&self, x: &Fl<T, B>, dx: Fl<T, B>) -> Fl<T, B> {
         if self.is_zero() || !T::TANGENT {
             return dx;
@@ -73,6 +78,28 @@ impl Rate {
                 let t = xc.0[k];
                 oc.0[k].r = oc.0[k].r + (t.r * a - t.i * b);
                 oc.0[k].i = oc.0[k].i + (t.i * a + t.r * b);
+            }
+            return out;
+        }
+        if let Some(oq) = (&mut out as &mut dyn Any).downcast_mut::<Fl<Qun<2>, B>>() {
+            let xq = (x as &dyn Any)
+                .downcast_ref::<Fl<Qun<2>, B>>()
+                .expect("x and dx have one lane type");
+            let (a, b) = (QV::splat(QD::from_dd(self.re)), QV::splat(QD::from_dd(self.im)));
+            for k in 0..B {
+                let t = xq.0[k].d;
+                oq.0[k].d = self.shift_pair(oq.0[k].d, t, a, b);
+            }
+            return out;
+        }
+        if let Some(oo) = (&mut out as &mut dyn Any).downcast_mut::<Fl<Oun<2>, B>>() {
+            let xo = (x as &dyn Any)
+                .downcast_ref::<Fl<Oun<2>, B>>()
+                .expect("x and dx have one lane type");
+            let (a, b) = (OV::splat(OD::from_dd(self.re)), OV::splat(OD::from_dd(self.im)));
+            for k in 0..B {
+                let t = xo.0[k].d;
+                oo.0[k].d = self.shift_pair(oo.0[k].d, t, a, b);
             }
             return out;
         }
@@ -102,9 +129,20 @@ impl Rate {
         }
         assert!(
             TypeId::of::<T>() == TypeId::of::<Du>() && real,
-            "Rate::shift: a real rate needs Du, Qu or Ou lanes and a complex one Dc lanes"
+            "Rate::shift: a real rate needs Du, Qu, Ou, Qun<2> or Oun<2> lanes and a complex one Dc lanes (or Qun<2>, \
+             Oun<2>)"
         );
         out + Fl::from_vt(&Fl::zero(), &x.tan().muls(self.re))
+    }
+
+    /// The shift of two tangents d by x's tangents t, a = lr and b = li in the lanes' precision: at a real rate each
+    /// d_k + t_k a, as `Qu` and `Ou` shift their one tangent; at a complex one (d_0 + (t_0 a - t_1 b), d_1 + (t_1 a
+    /// + t_0 b)), as `Dc` shifts its real and imaginary parts
+    fn shift_pair<V: BaseLane>(&self, d: [V; 2], t: [V; 2], a: V, b: V) -> [V; 2] {
+        if self.im.hi == 0.0 {
+            return [d[0] + t[0] * a, d[1] + t[1] * a];
+        }
+        [d[0] + (t[0] * a - t[1] * b), d[1] + (t[1] * a + t[0] * b)]
     }
 }
 
@@ -401,6 +439,168 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             }
         }
         Ok((c, ld))
+    }
+
+    /// The mode matrix at a complex growth rate in the precision P: (re, im, ld), the real and imaginary parts each
+    /// as PARTS column-major part arrays, n x n with n = `off_global()` and ld = `ld_for(n)`, part q of entry (i, j)
+    /// at `re[q][j ld + i]` and `im[q][j ld + i]`; row i is residual row i and column j unknown j, as in
+    /// [`Shooting::mode_matrix`]. Each column is one evaluation with lanes T that carry two tangents in P (`Qun<2>`
+    /// for `Quad`, `Oun<2>` for `Octo`), the real and imaginary parts of `mode_matrix`'s complex tangent, seeded as
+    /// its real unit tangent and zero; [`Rate::shift`] couples them at a complex rate as it couples `Dc`'s parts.
+    /// The globals are held at z, the Taylor steps given the rate (`Work::rate`) and the endpoint maps the
+    /// preparation of `Equations::try_prepare_rate` at z's double-double parts, whose error it returns. The targets'
+    /// -1 (on the real part), the projected rows and `row_scale` act as in `mode_matrix`, in P. The rate is
+    /// double-double and enters the lanes exactly, and every operation on the tangents is in P. At a real rate the
+    /// real part is `mode_matrix_real::<P>`'s, bit for bit, and the imaginary part zero. It needs as many block
+    /// rows as such unknowns (NL + NR = NF). Other lanes return an error before any evaluation, since `Rate::shift`
+    /// admits no others at a complex rate.
+    #[allow(clippy::type_complexity)]
+    pub fn mode_matrix_c<P: Precision<Native>, T: Lane + Tangents<V = P::V>>(
+        &self,
+        z: &[&[f64]],
+        rate: Rate,
+        par: bool,
+    ) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>, usize), String> {
+        self.check_z::<P>(z)?;
+        if T::NTD != 2 {
+            return Err(format!("mode_matrix_c: lanes with {} tangents, not 2", T::NTD));
+        }
+        if !(T::VAL_QD || T::VAL_OD) || T::NJ > 0 {
+            return Err("mode_matrix_c: quad- or octo-double lanes (Qun<2>, Oun<2>); mode_matrix takes Dc".to_string());
+        }
+        let n = self.off_global();
+        if self.row_extra() != n {
+            return Err(format!(
+                "mode_matrix_c: {} block rows for {n} unknowns before the globals",
+                self.row_extra()
+            ));
+        }
+        let m = Self::M;
+        let ld = ld_for(n);
+        let rate = self.rate_used(rate);
+        let zero = <P::V as BaseLane>::zero();
+        let g: Vec<T> = self
+            .globals::<P>(z)
+            .into_iter()
+            .map(|gi| T::from_tangents(P::splat(gi), &[zero, zero]))
+            .collect();
+        #[cfg(feature = "mutate")]
+        let prep = if self.control == crate::control::Control::RateNotPrepared {
+            self.prep(z)?
+        } else {
+            self.prep_rate(z, rate)?
+        };
+        #[cfg(not(feature = "mutate"))]
+        let prep = self.prep_rate(z, rate)?;
+        #[cfg(feature = "mutate")]
+        let steps = if self.control == crate::control::Control::RateNotInSteps {
+            Rate::ZERO
+        } else {
+            rate
+        };
+        #[cfg(not(feature = "mutate"))]
+        let steps = rate;
+        #[cfg(feature = "mutate")]
+        let swap = self.control == crate::control::Control::TangentOrder;
+        #[cfg(not(feature = "mutate"))]
+        let swap = false;
+        let tasks: Vec<(usize, Seed)> = self
+            .jac_tasks()
+            .into_iter()
+            .filter(|t| !matches!(t.1, Seed::Global(_)))
+            .collect();
+        let column = |&(b, seed): &(usize, Seed)| -> [Vec<P::Scalar>; 2] {
+            let inp: Vec<Fl<T, B>> = self
+                .block_inputs(b)
+                .iter()
+                .enumerate()
+                .map(|(fi, &o)| {
+                    let t = match seed {
+                        Seed::Field(f, j) if f == fi => Fl::<P::V, B>::unit(j),
+                        Seed::Points(f) if f == fi => Fl::<P::V, B>::splat(DD::ONE),
+                        _ => Fl::zero(),
+                    };
+                    Fl::<T, B>::from_tangents(&self.load::<P>(z, o), &[t, Fl::zero()])
+                })
+                .collect();
+            let s: State<T, B> = self.block_state_at::<T>(b, &inp, &g, &prep, steps);
+            let mut out = [Vec::with_capacity(E::NF * m), Vec::with_capacity(E::NF * m)];
+            for sq in &s {
+                for (k, o) in out.iter_mut().enumerate() {
+                    let t = sq.tangent(if swap { 1 - k } else { k });
+                    for i in 0..m {
+                        o.push(P::field_get(&t, i));
+                    }
+                }
+            }
+            out
+        };
+        let cols: Vec<[Vec<P::Scalar>; 2]> = if par {
+            tasks.par_iter().map(column).collect()
+        } else {
+            tasks.iter().map(column).collect()
+        };
+        let mut re: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
+        let mut im: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
+        let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
+        let put = |c: &mut [Vec<f64>], k: usize, v: P::Scalar| {
+            for (q, cq) in c.iter_mut().enumerate() {
+                cq[k] = P::part(v, q);
+            }
+        };
+        let nf = E::NF;
+        for (&(b, seed), col) in tasks.iter().zip(&cols) {
+            let r0 = self.row_block(b);
+            for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+                #[cfg(feature = "mutate")]
+                if self.control == crate::control::Control::DropColumn(cj) {
+                    continue;
+                }
+                // a pointwise task's column jj has point jj of every output field; any other task's column is whole
+                let rows: Vec<usize> = if let Seed::Points(_) = seed {
+                    (0..nf).map(|q| q * m + jj).collect()
+                } else {
+                    (0..nf * m).collect()
+                };
+                for r in rows {
+                    let k = cj * ld + r0 + r;
+                    put(&mut re, k, col[0][r]);
+                    put(&mut im, k, col[1][r]);
+                }
+            }
+        }
+        for b in 0..self.k() + 1 {
+            let t = self.block_target(b);
+            let r0 = self.row_block(b);
+            for r in 0..nf * m {
+                let k = (t + r) * ld + r0 + r;
+                let v = at(&re, k) - P::ONE;
+                put(&mut re, k, v);
+            }
+        }
+        // projected rows: Pi on both parts of the block's columns, -Pi on the target, Pi' (real) on the pinned unknowns
+        self.project_columns::<P>(&mut re, ld, n, true);
+        self.project_columns::<P>(&mut im, ld, n, false);
+        if !self.row_scale.is_empty() {
+            if self.row_scale.len() != self.rows() {
+                return Err(format!(
+                    "row_scale has {} factors for {} rows",
+                    self.row_scale.len(),
+                    self.rows()
+                ));
+            }
+            for (i, &sr) in self.row_scale.iter().enumerate().take(n) {
+                let s = P::from_dd(DD::from_f64(sr));
+                for j in 0..n {
+                    let k = j * ld + i;
+                    for part in [&mut re, &mut im] {
+                        let v = at(part, k) * s;
+                        put(part, k, v);
+                    }
+                }
+            }
+        }
+        Ok((re, im, ld))
     }
 
     /// (ln|det M(lambda)|, arg det M(lambda)) of [`Shooting::mode_matrix`], by [`ModeMatrix::logdet`]
