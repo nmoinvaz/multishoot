@@ -339,16 +339,17 @@ fn f64_dd_control_hi_parts_differ() {
     assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
 }
 
-/// The planted solve at a real rate (Du, Qu, Ou, Dc) and a complex one (Dc), on the odd grid: the right-hand side's
-/// t-derivative shifted by the rate in the lane (`Rate::shift`), the factors those of the rate. Pass: as
+/// The planted solve at a real rate (Du, Qu, Ou, Qun<2>, Oun<2>, Dc) and a complex one (Dc, and Qun<2> and Oun<2>
+/// whose two tangents are the real and imaginary parts), on the odd grid: the right-hand side's t-derivative shifted
+/// by the rate in the lane (`Rate::shift`), the factors those of the rate. Pass: as
 /// `periodic_solve_is_planted_in_every_lane`.
 #[test]
 fn periodic_solve_is_planted_at_a_rate() {
     let real = Rate::new(DD::from_f64(0.37), DD::ZERO);
     let complex = Rate::new(DD::from_f64(0.37), DD::from_f64(0.81));
-    let r = over_lanes!(Parity::Odd, real, &|_| {}; Du, Qu, Ou, Dc);
+    let r = over_lanes!(Parity::Odd, real, &|_| {}; Du, Qu, Ou, Qun<2>, Oun<2>, Dc);
     show("real rate", &r);
-    let c = over_lanes!(Parity::Odd, complex, &|_| {}; Dc);
+    let c = over_lanes!(Parity::Odd, complex, &|_| {}; Dc, Qun<2>, Oun<2>);
     show("complex rate", &c);
     assert!(r.iter().chain(&c).all(|x| x.1), "a lane type fails at a rate");
 }
@@ -499,27 +500,32 @@ mod controls {
         }
     }
 
-    /// the tangents solved by the factors at rate zero fail `periodic_solve_is_planted_at_a_rate` on Du and Dc
+    /// the tangents solved by the factors at rate zero fail `periodic_solve_is_planted_at_a_rate` on Du and Dc, and on
+    /// Qun<2> and Oun<2> at the complex rate, whose refinement by the factors at rate zero does not converge there
     #[test]
     fn unshifted_factors_fail_the_rate() {
         let real = Rate::new(DD::from_f64(0.37), DD::ZERO);
         let complex = Rate::new(DD::from_f64(0.37), DD::from_f64(0.81));
         let set = |lu: &mut PeriodicLu| lu.set_control(Control::RateUnshifted);
         let r = over_lanes!(Parity::Odd, real, &set; Du, Dc);
-        let c = over_lanes!(Parity::Odd, complex, &set; Dc);
+        let c = over_lanes!(Parity::Odd, complex, &set; Dc, Qun<2>, Oun<2>);
         show("unshifted", &r);
         show("unshifted, complex", &c);
         assert!(r.iter().chain(&c).all(|x| !x.1), "control did not fire");
     }
 
-    /// the refinement residual of Qu and Ou formed without the rate's shift fails
-    /// `periodic_solve_is_planted_at_a_rate`: the refinement converges to the tangent at rate zero
+    /// the refinement residual of Qu and Ou, and of Qun<2> and Oun<2> at the complex rate, formed without the rate's
+    /// shift fails `periodic_solve_is_planted_at_a_rate`: the refinement converges to the tangent at rate zero
     #[test]
     fn unshifted_residual_fails_the_rate() {
         let real = Rate::new(DD::from_f64(0.37), DD::ZERO);
-        let r = over_lanes!(Parity::Odd, real, &|lu| lu.set_control(Control::RateResidual); Qu, Ou);
+        let complex = Rate::new(DD::from_f64(0.37), DD::from_f64(0.81));
+        let set = |lu: &mut PeriodicLu| lu.set_control(Control::RateResidual);
+        let r = over_lanes!(Parity::Odd, real, &set; Qu, Ou);
+        let c = over_lanes!(Parity::Odd, complex, &set; Qun<2>, Oun<2>);
         show("residual unshifted", &r);
-        assert!(r.iter().all(|x| !x.1), "control did not fire");
+        show("residual unshifted, complex", &c);
+        assert!(r.iter().chain(&c).all(|x| !x.1), "control did not fire");
     }
 
     /// the order-by-order solve with the coupling dropped differs from `solve` on Jet (`solve_at_is_solve_bitwise`)
