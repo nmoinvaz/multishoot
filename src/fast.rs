@@ -14,7 +14,7 @@
 //! system augmented by one copy of the global per group, without forming the dense matrix, and solves in
 //! double-double with the f64 factors. It needs one global and one extra row on the left data, the global and node 0.
 use crate::equations::Equations;
-use crate::jacobian::Seed;
+use crate::jacobian::{map_items, Seed};
 use crate::lane::{Dtn, Lane, DV};
 use crate::shooting::Shooting;
 use multidouble::dd::DD;
@@ -25,7 +25,6 @@ use multidouble::precision::{Double, Precision};
 use multidouble::simd::Native;
 use multisolver::newton::{newton_with, Factored, NewtonOpts, NewtonReport};
 use multisolver::quasi::{newton_quasi, QuasiInfo, QuasiOpts};
-use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Where the f64 Jacobian of a mixed step is kept and factored
@@ -178,11 +177,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let g = self.globals::<Double>(z);
         let prep = self.prep(z)?;
         let one = |gr: &Vec<(usize, Seed)>| self.jac_columns_f64::<T>(z, &g, &prep, gr);
-        let cols: Vec<Vec<Vec<f64>>> = if par {
-            groups.par_iter().map(one).collect()
-        } else {
-            groups.iter().map(one).collect()
-        };
+        let cols: Vec<Vec<Vec<f64>>> = map_items(groups, par, one);
         Ok(cols.into_iter().flatten().collect())
     }
 
@@ -318,14 +313,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 BlockLanes::Double => vec![self.jac_column::<Double>(z, &g, &prep, u.1[0])],
             }
         };
-        let cols: Vec<Vec<DD>> = if par {
-            units.par_iter().map(one).collect::<Vec<_>>()
-        } else {
-            units.iter().map(one).collect()
-        }
-        .into_iter()
-        .flatten()
-        .collect();
+        let cols: Vec<Vec<DD>> = map_items(&units, par, one).into_iter().flatten().collect();
         let tasks = units.iter().flat_map(|u| u.1.iter().copied());
         let mut c = vec![0.0; ld * l];
         // the double-double columns of the `Double` blocks, by block and unknown, each over its block's NF M rows

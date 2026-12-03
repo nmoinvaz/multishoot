@@ -7,7 +7,7 @@
 //! are its weights. A sub-block then costs the column tasks (or the blocks) it meets, not the whole Jacobian (or
 //! residual), and each entry is formed by the operations, in the order, that the whole one forms it by.
 use crate::equations::Equations;
-use crate::jacobian::Seed;
+use crate::jacobian::{map_items, Seed};
 use crate::shooting::Shooting;
 use multidouble::field::Fl;
 use multidouble::precision::Precision;
@@ -102,11 +102,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let g = self.globals::<P>(z);
             let prep = self.prep(z)?;
             let column = |&ti: &usize| (ti, self.jac_column::<P>(z, &g, &prep, tasks[ti]));
-            if par {
-                need.par_iter().map(column).collect()
-            } else {
-                need.iter().map(column).collect()
-            }
+            map_items(&need, par, column).into_iter().collect()
         };
         let put = |v: &mut [f64], x: P::Scalar| {
             for (q, vq) in v.iter_mut().enumerate() {

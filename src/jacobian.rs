@@ -25,6 +25,29 @@ use rayon::prelude::*;
 /// A row's factor of the Jacobian's scaling in P and its product by +0
 pub(crate) type RowFactor<P> = (<P as Precision<Native>>::Scalar, <P as Precision<Native>>::Scalar);
 
+/// `f` over `items` in order, with one rayon task per item when `par`. Columns differ in cost by orders of magnitude
+/// between blocks (a centre column carries the centre series to its order, a segment column one Taylor path), and
+/// rayon's default split of a slice into runs of adjacent items leaves a run of the costly ones to one thread while
+/// the others idle.
+pub fn map_items<T: Sync, R: Send>(items: &[T], par: bool, f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    map_items_by(items, par, 1, f)
+}
+
+/// `map_items` with runs of at most `max_len` items on one rayon task; `usize::MAX` is rayon's default split
+#[doc(hidden)]
+pub fn map_items_by<T: Sync, R: Send>(
+    items: &[T],
+    par: bool,
+    max_len: usize,
+    f: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
+    if par {
+        items.par_iter().with_max_len(max_len).map(f).collect()
+    } else {
+        items.iter().map(f).collect()
+    }
+}
+
 /// What a Jacobian column task differentiates along: point j of a block's input field f, every point of input
 /// field f at once (pointwise problems), or global i
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,11 +157,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let tasks = self.jac_tasks();
         let prep = self.prep(z)?;
         let column = |t: &(usize, Seed)| self.jac_column::<P>(z, &g, &prep, *t);
-        let cols: Vec<Vec<P::Scalar>> = if par {
-            tasks.par_iter().map(column).collect()
-        } else {
-            tasks.iter().map(column).collect()
-        };
+        let cols: Vec<Vec<P::Scalar>> = map_items(&tasks, par, column);
         self.assemble::<P>(&tasks, &cols)
     }
 
@@ -167,11 +186,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             }
         }
         let eval = |(b, seeds): &(usize, Vec<Seed>)| self.jac_columns_tangents::<P, T>(z, &g, &prep, *b, seeds);
-        let cols: Vec<Vec<P::Scalar>> = if par {
-            groups.par_iter().flat_map_iter(eval).collect()
-        } else {
-            groups.iter().flat_map(eval).collect()
-        };
+        let cols: Vec<Vec<P::Scalar>> = map_items(&groups, par, eval).into_iter().flatten().collect();
         self.assemble::<P>(&tasks, &cols)
     }
 
