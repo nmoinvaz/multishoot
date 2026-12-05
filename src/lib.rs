@@ -56,6 +56,8 @@
 //! * [`table`]: the Taylor series of a problem's coefficient functions about the start of each step of a path, every
 //!   step cut by the width at which the stored series have converged, and the shifted jets at any point between;
 //! * [`lane`]: the lane types the engine is generic over, and constants in each lane's own precision;
+//! * [`locate`]: a residual row, as a solver reports it, named by its block, node, field, point and lane
+//!   ([`Shooting::locate`]);
 //! * `control` (feature `mutate`): deliberate errors, the controls of the accuracy checks.
 #[cfg(feature = "mutate")]
 pub mod control;
@@ -68,6 +70,7 @@ pub mod jacobian;
 pub mod jet;
 pub mod jvp;
 pub mod lane;
+pub mod locate;
 pub mod mobius;
 pub mod mode;
 pub mod periodic;
@@ -87,6 +90,7 @@ pub use family::{BorderedLu, InGlobal};
 pub use fast::{BlockLanes, MixedLu, Storage};
 pub use jacobian::WithTangents;
 pub use lane::LaneConst;
+pub use locate::{BlockKind, RowLocation};
 pub use mobius::Mobius;
 pub use mode::{ModeMatrix, Rate};
 pub use multidouble;
