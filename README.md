@@ -162,6 +162,7 @@ stays within roundoff of `sum |c_k| h^k`.
 | `ExtraRow` | a linear condition `sum_i w_i z_i - rhs = 0`: a phase condition, a normalization, a pinned unknown |
 | `Shooting::off_node`, `off_right`, `off_global`, `row_block`, `row_extra` | the offsets of the unknowns and of the residual's rows |
 | `Shooting::locate`, `RowLocation`, `BlockKind` | the inverse of the row layout: a row index, such as a solver reports for a non-finite residual, as its block, node, field, point, vector and lane, or its extra row |
+| `Shooting::locate_unknown`, `UnknownLocation` | the inverse of the unknowns' layout: an unknown's index, such as a Jacobian column or the largest entry of a Newton correction, as the left data, its node, the right data or a global, with its field, point, vector and lane |
 | `Shooting::block_inputs`, `block_target`, `block_state` | what block b reads, the node it is matched to, and the state it produces |
 | `Shooting::match_node`, `row_scale` | the last segment that runs outward (the later ones run inward), and a factor per residual row |
 

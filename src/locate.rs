@@ -1,10 +1,16 @@
-//! Where a residual row sits in the layout: the inverse of [`Shooting::row_block`] and [`Shooting::row_extra`] and of
-//! the interleave of a field's M values over lanes. A solver reports a bad row as a flat index (multisolver's
-//! `NewtonReport::non_finite_row` is one, in the order of the residual); [`Shooting::locate`] names it.
+//! Where a residual row or an unknown sits in the layout: the inverse of [`Shooting::row_block`] and
+//! [`Shooting::row_extra`], of the unknowns' offsets ([`Shooting::off_node`], [`Shooting::off_right`] and
+//! [`Shooting::off_global`]), and of the interleave of a field's M values over lanes. A solver reports a bad row as a
+//! flat index (multisolver's `NewtonReport::non_finite_row` is one, in the order of the residual) and a Newton
+//! correction or a Jacobian column is indexed by an unknown; [`Shooting::locate`] and [`Shooting::locate_unknown`]
+//! name them.
 //!
 //! ```text
 //! row = (block NF + equation) M + point        block 0..=K
 //! row = (K + 1) NF M + index                   extra row
+//!
+//! z = left: NL M | node i: NF M, i = 0..K | right: NR M | NG globals
+//! z = off_node(i) + field M + point            node i; the left and right data likewise from their offsets
 //! ```
 //!
 //! and a point j of a field is lane j % 8 of vector j / 8.
@@ -95,6 +101,76 @@ impl fmt::Display for RowLocation {
     }
 }
 
+/// An unknown in the layout of a [`Shooting`]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UnknownLocation {
+    /// The value at collocation point `point` of the field `field` of the left data
+    Left { field: usize, point: usize },
+    /// The value at collocation point `point` of the field `field` of the state at node `node`, at position `x`
+    Node {
+        node: usize,
+        /// the position of `node`
+        x: f64,
+        /// the field of the state, 0..NF
+        field: usize,
+        /// the collocation point, 0..M
+        point: usize,
+    },
+    /// The value at collocation point `point` of the field `field` of the right data
+    Right { field: usize, point: usize },
+    /// The `index`th of the global unknowns
+    Global { index: usize },
+}
+
+impl UnknownLocation {
+    /// the lane of the point within its vector, None for a global
+    pub fn lane(&self) -> Option<usize> {
+        self.point().map(|p| p % 8)
+    }
+
+    /// the vector of the field that holds the point, None for a global
+    pub fn vector(&self) -> Option<usize> {
+        self.point().map(|p| p / 8)
+    }
+
+    fn point(&self) -> Option<usize> {
+        match *self {
+            UnknownLocation::Left { point, .. }
+            | UnknownLocation::Node { point, .. }
+            | UnknownLocation::Right { point, .. } => Some(point),
+            UnknownLocation::Global { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for UnknownLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = |f: &mut fmt::Formatter<'_>, field: usize, point: usize| {
+            write!(
+                f,
+                "field {field}, point {point} (vector {}, lane {})",
+                point / 8,
+                point % 8
+            )
+        };
+        match *self {
+            UnknownLocation::Left { field, point } => {
+                write!(f, "left data, ")?;
+                at(f, field, point)
+            }
+            UnknownLocation::Node { node, x, field, point } => {
+                write!(f, "node {node} (x = {x}), ")?;
+                at(f, field, point)
+            }
+            UnknownLocation::Right { field, point } => {
+                write!(f, "right data, ")?;
+                at(f, field, point)
+            }
+            UnknownLocation::Global { index } => write!(f, "global {index}"),
+        }
+    }
+}
+
 impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// The place of residual row `row`, in the order of [`Shooting::residual`]: its block, the node that block is
     /// matched to, the field and the collocation point (with the vector and lane of the point), or the extra row.
@@ -130,6 +206,42 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             equation,
             point,
             projected: self.projected.iter().any(|p| p.block == block && p.field == equation),
+        })
+    }
+
+    /// The place of unknown `index`, in the order of z: the left data, the K nodes, the right data, then the globals.
+    /// Its field and collocation point (with the vector and lane of the point), the node and its position, or the
+    /// global. None past the last unknown. The inverse of [`Shooting::off_node`], [`Shooting::off_right`] and
+    /// [`Shooting::off_global`], as [`Shooting::locate`] is of the rows.
+    pub fn locate_unknown(&self, index: usize) -> Option<UnknownLocation> {
+        if index >= self.len() {
+            return None;
+        }
+        let (m, nb) = (Self::M, E::NF * Self::M);
+        Some(if index < self.off_node(0) {
+            UnknownLocation::Left {
+                field: index / m,
+                point: index % m,
+            }
+        } else if index < self.off_right() {
+            let r = index - self.off_node(0);
+            let node = r / nb;
+            UnknownLocation::Node {
+                node,
+                x: self.nodes[node],
+                field: r % nb / m,
+                point: r % m,
+            }
+        } else if index < self.off_global() {
+            let r = index - self.off_right();
+            UnknownLocation::Right {
+                field: r / m,
+                point: r % m,
+            }
+        } else {
+            UnknownLocation::Global {
+                index: index - self.off_global(),
+            }
         })
     }
 }
