@@ -40,22 +40,54 @@ pub(crate) fn powi(mut base: f64, mut n: u32) -> f64 {
 mod tests {
     use super::*;
 
-    /// pow2 against the products of halves and doubles that reach each exponent, every e from -1074 to 1023; ilog2
-    /// of 2^e, of the f64 below and above it, and of a subnormal; powi against the products one by one for powers of
-    /// two, where both are exact, and against 3^n written out. Control: an ilog2 that rounds a significand of
-    /// 2 - 2^-52 up to the next power, as floor(log2 a) by a rounded log2 can, fails the case below a power of two.
-    #[test]
-    fn powers_and_exponents_from_bits() {
+    /// the first e from -1074 to 1023 where f(e) differs from the product of doubles or halves that reaches 2^e
+    fn pow2_mismatch(f: impl Fn(i32) -> f64) -> Option<i32> {
         let mut p = 1.0f64;
         for e in 0..=1023 {
-            assert_eq!(pow2(e), p, "2^{e}");
+            if f(e) != p {
+                return Some(e);
+            }
             p *= 2.0;
         }
         let mut p = 1.0f64;
         for e in (-1074..=0).rev() {
-            assert_eq!(pow2(e), p, "2^{e}");
+            if f(e) != p {
+                return Some(e);
+            }
             p *= 0.5;
         }
+        None
+    }
+
+    /// the first (base, n) where f(base, n) differs from the run-time `f64::powi`, over bases from 1 to 2 whose powers
+    /// round and n up to 64, where the order of the products decides the last bits
+    fn powi_mismatch(f: impl Fn(f64, u32) -> f64) -> Option<(f64, u32)> {
+        for i in 1..=64 {
+            let base = 1.0 + i as f64 / 67.0;
+            for n in 0..=64u32 {
+                let want = std::hint::black_box(base).powi(std::hint::black_box(n as i32));
+                if f(base, n) != want {
+                    return Some((base, n));
+                }
+            }
+        }
+        None
+    }
+
+    /// pow2 against the products of halves and doubles that reach each exponent, every e from -1074 to 1023; ilog2
+    /// of 2^e, of the f64 below and above it, and of a subnormal; powi against the products one by one for powers of
+    /// two, where both are exact, against 3^n written out and against the run-time `f64::powi`. Controls: a pow2
+    /// without its subnormal branch fails the products below 2^-1022; an ilog2 that rounds a significand of 2 - 2^-52
+    /// up to the next power, as floor(log2 a) by a rounded log2 can, fails the case below a power of two; a powi that
+    /// multiplies the base in n times, left to right, fails the run-time powi.
+    #[test]
+    fn powers_and_exponents_from_bits() {
+        assert_eq!(pow2_mismatch(pow2), None);
+        assert_eq!(
+            pow2_mismatch(|e| f64::from_bits(((e + 1023).max(0) as u64) << 52)),
+            Some(-1023),
+            "control: the pow2 without subnormals was not caught"
+        );
         for e in -1074..=1023 {
             let x = pow2(e);
             assert_eq!(ilog2(x), e);
@@ -74,6 +106,11 @@ mod tests {
         assert_eq!(powi(3.0, 5), 243.0);
         assert_eq!(powi(-3.0, 3), -27.0);
         assert_eq!(powi(7.0, 0), 1.0);
+        assert_eq!(powi_mismatch(powi), None);
+        assert!(
+            powi_mismatch(|b, n| (0..n).fold(1.0, |r, _| r * b)).is_some(),
+            "control: the powi by products left to right was not caught"
+        );
         let rounded_up = |a: f64| {
             let e = ilog2(a);
             if a / pow2(e) >= 2.0 - pow2(-52) {
