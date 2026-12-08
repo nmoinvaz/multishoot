@@ -2384,6 +2384,24 @@ fn nan_position_fires<T: TestReal>() {
 }
 
 /// The controls that need no hook: the check must fail on its stated case
+/// A step of 1.5 2^1023 in units of `h_scale` = 2^-1023: y'' = 1 from (0, 0, 1), formed and stepped by 1.5 toward 3,
+/// lands at x = 1.5 with one step taken. The power of two nearest the step is 2^1024, which multidouble's `pow2_near`
+/// rejects in debug builds; the walk holds the next scale to 2^1023.
+#[test]
+fn step_past_the_largest_scale() {
+    let eq = PolyEq::new(&[((0, 0, 1), &[1]), ((0, 0, 0), &[-1])]);
+    let mut o = WalkOpts::new(f64::KT, f64::TOL);
+    o.h_scale = pow2(-1023);
+    let mut w = Walker::<f64, _>::new(&eq, 0.0, [0.0, 0.0, 1.0], o);
+    w.form().expect("form at x = 0");
+    let a = w.advance(1.5, 3.0).expect("the step of 1.5");
+    assert!(
+        !a.landed && a.h == 1.5 && w.x() == 1.5 && w.steps() == 1,
+        "{a:?} at x = {}",
+        w.x()
+    );
+}
+
 #[test]
 fn controls_without_hooks() {
     backward_nan_fires::<f64>();
