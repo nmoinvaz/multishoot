@@ -843,6 +843,18 @@ fn horner_d<T: Scalar>(c: &[T], h: T) -> T {
     r
 }
 
+/// The power of two nearest r, at least 1e-300 and at most 2^1023: r from 2^1023 up, infinity included, gets 2^1023
+/// (`pow2_near` would round r from 2^1023.5 up to 2^1024), and r up to 1e-300 or NaN gets 1e-300
+fn step_scale(r: f64) -> f64 {
+    if r >= pow2(1023) {
+        pow2(1023)
+    } else if r > 1e-300 {
+        pow2_near(r).max(1e-300)
+    } else {
+        1e-300
+    }
+}
+
 impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     /// A walk from `x0` with the state `y0`. The first step's scale is the power of two at or below |x0| (1 below 1).
     ///
@@ -1343,13 +1355,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         self.y = ns;
         self.x = xn;
         // the next step's scale: the power of two nearest this step's length (the series' radius is a few of them)
-        let r = h / self.opts.h_scale;
-        self.l = if r > 1e-300 && r.is_finite() {
-            pow2_near(r)
-        } else {
-            1e-300
-        }
-        .max(1e-300);
+        self.l = step_scale(h / self.opts.h_scale);
         self.steps += 1;
         self.first = false;
         self.ready = false;
@@ -1434,5 +1440,53 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             n_rel_max: self.n_rel_max,
             n_rel_pre_max: self.n_rel_pre_max,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// step_scale from below 1e-300 to past 2^1023, infinity and NaN included: each scale finite, from 1e-300 to
+    /// 2^1023, within a factor sqrt 2 of r for r from 1e-300 to 2^1023, and 2^1023 for 1.5 2^1023, whose nearest power
+    /// of two is 2^1024. Control: the scale of the rounded log2, 2^round(log2 r), fails the range at r = 1.5 2^1023.
+    #[test]
+    fn step_scale_held_to_the_range() {
+        let in_range = |l: f64| (1e-300..=pow2(1023)).contains(&l);
+        let top = pow2(1023);
+        let rs = [
+            0.0,
+            pow2(-1074),
+            1e-300,
+            1.000001e-300,
+            1e-200,
+            0.75,
+            1.0,
+            1.5,
+            3.0,
+            top / 1.5,
+            top,
+            top * 1.4,
+            top * 1.5,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for r in rs {
+            let l = step_scale(r);
+            assert!(in_range(l), "step_scale({r:e}) = {l:e}");
+            if (1e-300..=top).contains(&r) {
+                assert!(
+                    (r / l).max(l / r) <= std::f64::consts::SQRT_2,
+                    "step_scale({r:e}) = {l:e}"
+                );
+            }
+        }
+        assert_eq!(step_scale(top * 1.5), top);
+        let rounded_log2 = |r: f64| 2f64.powi(r.log2().round() as i32).max(1e-300);
+        assert!(
+            !in_range(rounded_log2(top * 1.5)),
+            "control: the scale of the rounded log2 was not caught"
+        );
     }
 }
