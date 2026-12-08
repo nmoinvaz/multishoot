@@ -273,7 +273,7 @@ impl<R: Real> Real for Complex<R> {
         if self.is_real() {
             self.re.to_f64().abs()
         } else {
-            self.re.to_f64().hypot(self.im.to_f64())
+            multidouble::real::hypot(self.re.to_f64(), self.im.to_f64())
         }
     }
     fn re_f64(self) -> f64 {

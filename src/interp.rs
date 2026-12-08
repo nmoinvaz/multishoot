@@ -41,10 +41,10 @@ fn allowed(parity: Parity, k: i64) -> bool {
     }
 }
 
-/// atan2(y, x) in octo-double: f64's atan2, then Newton's method on y cos t - x sin t = 0 with octo-double sines and
+/// atan2(y, x) in octo-double: multidouble's correctly rounded f64 atan2, then Newton's method on y cos t - x sin t = 0 with octo-double sines and
 /// cosines, each step doubling the bits (53, 106, 212, 424) and one more
 pub fn atan2_od(y: OD, x: OD) -> OD {
-    let mut t = OD::from_f64(y.to_f64().atan2(x.to_f64()));
+    let mut t = OD::from_f64(multidouble::real::atan2(y.to_f64(), x.to_f64()));
     for _ in 0..4 {
         let (s, c) = t.sin_cos();
         t = t + (y * c - x * s) / (x * c + y * s);
