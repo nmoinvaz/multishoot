@@ -322,7 +322,10 @@ pub fn spectrum(parity: Parity, f: &[DD]) -> Vec<(i64, DD, DD)> {
 /// The resolution of a field on its grid: the largest amplitude hypot(a_k, b_k) of its `top` highest harmonics
 /// ([`spectrum`]) over its largest amplitude, in f64, NaN when any is
 pub fn tail(parity: Parity, f: &[DD], top: usize) -> f64 {
-    let amp: Vec<f64> = spectrum(parity, f).iter().map(|&(_, a, b)| a.hi.hypot(b.hi)).collect();
+    let amp: Vec<f64> = spectrum(parity, f)
+        .iter()
+        .map(|&(_, a, b)| multidouble::real::hypot(a.hi, b.hi))
+        .collect();
     let big = amp.iter().copied().fold(0.0, multisolver::prec::nan_max);
     let hi = amp[amp.len().saturating_sub(top)..]
         .iter()
