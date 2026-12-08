@@ -39,6 +39,21 @@ jobs:
     - name: Run clippy
       run: cargo clippy --all-targets --features ${{ matrix.features || 'mutate' }} -- -D warnings
 
+    # No call of the platform's libm in the library as this backend builds it, outside scripts/libm/allowlist.toml
+    - name: Scan for libm calls
+      run: python3 scripts/libm_scan.py -- --features ${{ matrix.features || 'mutate' }}
+
+  libm:
+    name: Libm scan control
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    # four calls planted in a copy of the crate, which the scan must report and nothing else
+    - name: Run the scan's control
+      run: python3 scripts/libm_scan.py --control
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
