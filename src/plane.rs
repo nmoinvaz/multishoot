@@ -33,6 +33,7 @@
 //! The coefficients are scalars of one lane, so the plane does not use [`crate::Work`] or [`crate::Fl`] (fields on
 //! collocation points, eight lanes per value) or the series lanes (`Jet<N>`, a series in the eight lanes of a vector);
 //! it shares the planner's [`Plan`] and its step rule.
+use crate::bits::pow2;
 use crate::taylor::{step_from_norms, Plan};
 use multidouble::dd::DD;
 use multidouble::real::Real as MdReal;
@@ -367,11 +368,6 @@ fn orthonormalize_with<T: Real>(y: &mut [T], n: usize, k: usize, diag: &mut [T],
         );
         diag[c] = nrm;
     }
-}
-
-/// 2^e for e in -1022..=1023, exactly
-fn pow2(e: i32) -> f64 {
-    f64::from_bits(((1023 + e) as u64) << 52)
 }
 
 /// The length of the column `col`, which is scaled to unit length in place. A length outside 2^+-256 would square out

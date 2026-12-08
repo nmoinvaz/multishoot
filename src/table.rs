@@ -65,6 +65,7 @@
 //! exact in `DD`, `QD` and `OD`, and rounded in `f64` where the two are not within a factor of 2 of each other.
 //!
 //! [`Table::headroom`] gives `width - |x0 - start|`, how far a step from `x0` stays inside the converged width.
+use crate::bits::pow2;
 use crate::plane::{JetSource, Jets, Real};
 use std::fmt;
 
@@ -153,11 +154,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// 2^e for e in -1022..=1023, exactly
-fn pow2(e: i32) -> f64 {
-    f64::from_bits(((1023 + e) as u64) << 52)
-}
 
 /// `x` times 2^e, by exact powers: an IEEE product at every stage, saturating at 0 and infinity
 fn scale2(mut x: f64, e: i64) -> f64 {

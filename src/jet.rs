@@ -20,6 +20,7 @@
 //! inputs' coefficient 1 set to the change, less its order 1 with them zero (the parameter's own part), is the change of
 //! every series. The pair's jets carry the parameter in the same arithmetic as the session's (a dual lane would carry it
 //! in double-double), and its order 1 costs two products per term where forming order k again costs k + 1.
+use crate::bits::{ilog2, pow2};
 use crate::equations::{Equations, State, Work};
 use crate::lane::{BaseLane, Lane};
 use crate::shooting::Shooting;
@@ -323,15 +324,14 @@ impl<'a, E: Equations<B>, P: Precision<Native>, const N: usize, const B: usize> 
             // z_j zero: order j is as it was formed
             return Ok(());
         }
-        let ex = |x: f64| x.log2().floor() as i32;
         let e = if !(mj.is_finite() && m1.is_finite()) {
             0
         } else if m1 > 0.0 {
-            (ex(m1) - ex(mj)).clamp(-960, 960)
+            (ilog2(m1) - ilog2(mj)).clamp(-960, 960)
         } else {
-            (-ex(mj)).clamp(-960, 960)
+            (-ilog2(mj)).clamp(-960, 960)
         };
-        let (up, down) = (2f64.powi(e), 2f64.powi(-e));
+        let (up, down) = (pow2(e), pow2(-e));
         // a seed that overflows or loses a part to underflow cannot be scaled back: form the order again
         if !self.zs[j].iter().flatten().all(|&p| {
             let q = p * up;

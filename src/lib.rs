@@ -60,6 +60,7 @@
 //!   ([`Shooting::locate`]), and an unknown, as a Jacobian column or a Newton correction is indexed, named by its node,
 //!   field, point and lane ([`Shooting::locate_unknown`]);
 //! * `control` (feature `mutate`): deliberate errors, the controls of the accuracy checks.
+mod bits;
 #[cfg(feature = "mutate")]
 pub mod control;
 pub mod equations;
