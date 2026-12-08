@@ -1,0 +1,8 @@
+# The libm calls scripts/libm_scan.py lets stand in src/. An entry names the file, the method, the call's source line
+# (trimmed) and the reason the call cannot change a result's bits; it must match a site, so an entry outlives no call.
+#
+# [[allow]]
+# file = "src/example.rs"
+# method = "f64::ln"
+# code = "let lg = x.ln();"
+# reason = "why the call cannot change a result's bits"
