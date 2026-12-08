@@ -106,7 +106,7 @@ impl Mobius {
         let am = if sign { -ao } else { ao };
         let atm = am * tl;
         let atr = if rec {
-            atm * (one + OD::from_f64(2f64.powi(-60)))
+            atm * (one + OD::from_f64(crate::bits::pow2(-60)))
         } else {
             atm
         };

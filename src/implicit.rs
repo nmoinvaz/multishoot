@@ -25,9 +25,10 @@
 //! The scalar is [`Scalar`]: `f64`, double-, quad- and octo-double, and a field of any lane (`Fl<T, 1>`, with duals).
 //! A walk ([`Walker`]) plans each step by multishoot's rule ([`Plan`], [`crate::taylor::step_from_norms`]) on the largest
 //! coefficients of orders kt - 1 and kt, relative to each field's own size by default, and sums the series by Horner's rule.
+use crate::bits::{ilog2, pow2, powi};
 use crate::lane::Lane;
 use crate::taylor::{step_from_norms, Plan};
-use multidouble::dd::DD;
+use multidouble::dd::{pow2_near, DD};
 use multidouble::field::Fl;
 use multidouble::od::OD;
 use multidouble::qd::QD;
@@ -276,7 +277,7 @@ fn plain_cauchy<T: Scalar>(a: &[T], b: &[T], k: usize) -> T {
 /// `x * base^n`, with `base^n` applied in pieces that stay normal in `f64` where it does not: the pieces move `x` the
 /// same way, so none leaves the range that `x` and the product are in
 fn mul_pow<T: Scalar>(x: T, base: f64, n: usize) -> T {
-    let f = base.powi(n as i32);
+    let f = powi(base, n as u32);
     if n <= 1 || f.is_normal() {
         x.mulf(f)
     } else {
@@ -856,11 +857,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         let pat = src.pattern();
         let rec = Recursion::new(&pat, opts.plan.kt);
         let jets = Jets::new(pat.len(), opts.plan.kt);
-        let l = if x0.abs() >= 1.0 {
-            2f64.powi(x0.abs().log2().floor() as i32)
-        } else {
-            1.0
-        };
+        let l = if x0.abs() >= 1.0 { pow2(ilog2(x0.abs())) } else { 1.0 };
         Walker {
             src,
             opts,
@@ -1189,7 +1186,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         if !big.is_finite() {
             return None;
         }
-        let e = big.log2().floor() as i32;
+        let e = ilog2(big);
         let sc = |v: T| match e {
             0 => v,
             1.. => mul_pow(v, 0.5, e as usize),
@@ -1346,7 +1343,13 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         self.y = ns;
         self.x = xn;
         // the next step's scale: the power of two nearest this step's length (the series' radius is a few of them)
-        self.l = 2f64.powi((h / self.opts.h_scale).log2().round() as i32).max(1e-300);
+        let r = h / self.opts.h_scale;
+        self.l = if r > 1e-300 && r.is_finite() {
+            pow2_near(r)
+        } else {
+            1e-300
+        }
+        .max(1e-300);
         self.steps += 1;
         self.first = false;
         self.ready = false;

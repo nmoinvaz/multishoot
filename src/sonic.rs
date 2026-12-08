@@ -27,6 +27,7 @@
 //! change J_k t of a unit step would keep only about 32 - k log10 C of its digits; a step of the residual's size keeps
 //! the change above the residual's rounding. A level's system is solved by elimination with one row order for every
 //! lane, each pivot the row whose smallest value over the lanes is largest.
+use crate::bits::pow2;
 use crate::lane::Lane;
 use multidouble::dd::DD;
 use multidouble::field::Fl;
@@ -141,7 +142,7 @@ fn step_exponent<S: SeriesNum>(r: &[S], scaled: bool) -> i32 {
     );
     // 2^960 leaves room for the step's change J_k t below f64::MAX where |J_k| < 2^63
     if scaled && m.is_finite() && m >= 2.0 {
-        (m.log2().floor() as i32).min(960)
+        crate::bits::ilog2(m).min(960)
     } else {
         0
     }
@@ -204,7 +205,7 @@ fn series<S: SeriesNum, P: SonicSystem<S>>(
         let r = level(&y, k);
         let e = step_exponent(&r, scaled);
         // powers of two, so that the step and the division by it are exact on every lane and tangent
-        let (t, inv) = (S::cst(DD::from_f64(2f64.powi(e))), S::cst(DD::from_f64(2f64.powi(-e))));
+        let (t, inv) = (S::cst(DD::from_f64(pow2(e))), S::cst(DD::from_f64(pow2(-e))));
         let jac: Vec<Vec<S>> = (0..nv)
             .map(|j| {
                 column(&y, k, j, t)

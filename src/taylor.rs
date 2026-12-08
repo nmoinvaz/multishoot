@@ -13,6 +13,7 @@
 //! the k^2 term dominates (Jorba and Zou, Experimental Mathematics 14(1), 99-117 (2005)). The choice plans the
 //! segments at each candidate order and keeps the cheapest by a cost model ([`step_cost`]); it counts steps and never
 //! times anything, so it is the same on every machine.
+use crate::bits::{ilog2, pow2};
 use crate::equations::{Equations, State, Work};
 use crate::lane::{Lane, DV};
 use multidouble::dd::DD;
@@ -251,26 +252,10 @@ pub fn coef_norm<const B: usize>(w: &Work<DV, B>, k: usize) -> f64 {
     w.c.iter().map(|cf| cf[k].amax()).fold(0.0, f64::max)
 }
 
-/// 2^n, n in -1022..=1023
-fn pow2(n: i32) -> f64 {
-    debug_assert!((-1022..=1023).contains(&n));
-    f64::from_bits(((n + 1023) as u64) << 52)
-}
-
 /// x 2^n, exact barring overflow and underflow of the result: two factors, so n may exceed one factor's range
 fn scale2(x: f64, n: i32) -> f64 {
     let h = n / 2;
     x * pow2(h) * pow2(n - h)
-}
-
-/// floor(log2 a) for finite a > 0, from the exponent bits (a subnormal a scaled up by 2^64 first)
-fn ilog2(a: f64) -> i32 {
-    let (a, off) = if a < f64::MIN_POSITIVE {
-        (a * pow2(64), -64)
-    } else {
-        (a, 0)
-    };
-    ((a.to_bits() >> 52) & 0x7ff) as i32 - 1023 + off
 }
 
 /// t^n in double-double by binary powering
