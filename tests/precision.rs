@@ -154,7 +154,7 @@ const REFERENCE: [u64; 4] = [
     0xe6e87e1b5a179335,
     0x71f836f4c615fda7,
     0x7c138e7f548dd0b8,
-    0x879ee2073b8a59bc,
+    0xf7ca6938d92fcb76,
 ];
 
 /// The residual's bytes in every precision, and the quad-double Newton step's, at a fixed state with every part in

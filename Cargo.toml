@@ -14,8 +14,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/lean", "/scripts"]
 [dependencies]
 # 4.1.0: the Precision trait over double-, quad- and octo-double (Double, Quad, Octo); 4.5.0: the blocked complex LU
 # of the mode matrix's determinant; 6.4.0: Dun and Qun, the double- and quad-double duals with N tangents, and
-# DMat::apply_lane; 6.9.0: the libm-free f64 hypot, atan2, exp and ln
-multidouble = "6.9.0"
+# DMat::apply_lane; 6.9.0: the libm-free f64 hypot, atan2, exp and ln; 6.10.0: f64 exp, ln and atan2 rounded from a
+# fast approximation (4 to 8 ns, the same bits), and the quad- and octo-double LUs in panels from n = 32 and 24
+multidouble = "6.10.0"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count
 multisolver = "0.3.2"
 rayon = "1.10"
