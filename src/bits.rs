@@ -21,7 +21,8 @@ pub(crate) fn ilog2(a: f64) -> i32 {
 }
 
 /// base^n by binary powering, the products in the order of compiler-rt's `__powidf2`: the run-time bits of
-/// `base.powi(n)`, which the optimizer may instead fold with the compiling host's `pow`
+/// `base.powi(n)` where that calls `__powidf2`, and the same bits on every target. The optimizer may fold `powi` with
+/// the compiling host's `pow`, and on MSVC the run-time `f64::powi` is not `__powidf2`.
 pub(crate) fn powi(mut base: f64, mut n: u32) -> f64 {
     let mut r = 1.0;
     loop {
@@ -74,12 +75,12 @@ mod tests {
         None
     }
 
-    /// pow2 against the products of halves and doubles that reach each exponent, every e from -1074 to 1023; ilog2
-    /// of 2^e, of the f64 below and above it, and of a subnormal; powi against the products one by one for powers of
-    /// two, where both are exact, against 3^n written out and against the run-time `f64::powi`. Controls: a pow2
-    /// without its subnormal branch fails the products below 2^-1022; an ilog2 that rounds a significand of 2 - 2^-52
-    /// up to the next power, as floor(log2 a) by a rounded log2 can, fails the case below a power of two; a powi that
-    /// multiplies the base in n times, left to right, fails the run-time powi.
+    /// pow2 against the products of halves and doubles that reach each exponent, every e from -1074 to 1023; ilog2 of
+    /// 2^e, of the f64 below and above it, and of a subnormal; powi against the products one by one for powers of two,
+    /// where both are exact, against 3^n written out and against the run-time `f64::powi` (but on MSVC, where it is not
+    /// `__powidf2`). Controls: a pow2 without its subnormal branch fails the products below 2^-1022; an ilog2 that
+    /// rounds a significand of 2 - 2^-52 up to the next power, as floor(log2 a) by a rounded log2 can, fails the case
+    /// below a power of two; a powi that multiplies the base in n times, left to right, fails the run-time powi.
     #[test]
     fn powers_and_exponents_from_bits() {
         assert_eq!(pow2_mismatch(pow2), None);
@@ -106,7 +107,11 @@ mod tests {
         assert_eq!(powi(3.0, 5), 243.0);
         assert_eq!(powi(-3.0, 3), -27.0);
         assert_eq!(powi(7.0, 0), 1.0);
-        assert_eq!(powi_mismatch(powi), None);
+        // on MSVC the run-time f64::powi is not __powidf2 (it rounded (68/67)^4 to nearest, where the products land
+        // one ulp below), so there it is no reference for the products' order
+        if !cfg!(target_env = "msvc") {
+            assert_eq!(powi_mismatch(powi), None);
+        }
         assert!(
             powi_mismatch(|b, n| (0..n).fold(1.0, |r, _| r * b)).is_some(),
             "control: the powi by products left to right was not caught"
