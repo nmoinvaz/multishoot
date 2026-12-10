@@ -66,8 +66,11 @@ fn run_one(sh: &Shared, i: usize) {
     let f = unsafe { (*sh.job.get()).expect("team job") };
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| unsafe { (*f)(i) })) {
         sh.panicked.store(true, Relaxed);
-        // a payload whose drop panics must not unwind past the count below
-        let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
+        // a payload whose drop panics must not unwind past the count below; the payload of that second panic is
+        // leaked, since its drop may panic too
+        if let Err(again) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+            std::mem::forget(again);
+        }
     }
     sh.done.fetch_add(1, Release);
 }
@@ -318,14 +321,19 @@ mod tests {
         }
     }
 
-    /// Pass, written before the first run: in a run of 64 jobs on two spinning helpers, each job run on a helper
-    /// panics with a payload whose drop panics as well (a job on the caller waits, at most 5 s, until a helper has
-    /// taken one, so that helpers run some even when they start late). The run panics within 30 s,
-    /// once every job is done, and the team then runs 12 jobs once each. A helper that let the payload's drop unwind
-    /// would die before counting its job, and the run would wait for it forever (checked by hand: with the payload
-    /// dropped outside `catch_unwind`, this test times out).
-    #[test]
-    fn a_payload_that_panics_on_drop_does_not_stop_the_run() {
+    /// a panic payload whose drop panics with another such payload
+    struct Cascade;
+
+    impl Drop for Cascade {
+        fn drop(&mut self) {
+            std::panic::panic_any(Cascade);
+        }
+    }
+
+    /// Runs 64 jobs on two spinning helpers, each job run on a helper panicking by `fail` (a job on the caller waits,
+    /// at most 5 s, until a helper has taken one, so that helpers run some even when they start late); the run must
+    /// panic within 30 s, once every job is done, and the team must then run 12 jobs once each
+    fn a_helper_panic_ends_the_run(fail: fn()) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut t = Team::new(2);
@@ -337,7 +345,7 @@ mod tests {
                         .is_some_and(|n| n.starts_with("multishoot-team-"))
                     {
                         on_helper.fetch_add(1, Relaxed);
-                        std::panic::panic_any(DropPanics);
+                        fail();
                     }
                     let t0 = Instant::now();
                     while on_helper.load(Relaxed) == 0 && t0.elapsed() < Duration::from_secs(5) {
@@ -354,5 +362,20 @@ mod tests {
         assert!(on_helper > 0, "no job ran on a helper");
         assert!(panicked, "the run did not panic");
         assert!(c.iter().all(|&k| k == 1), "the team is broken after the panic: {c:?}");
+    }
+
+    /// Pass, written before the first run: a_helper_panic_ends_the_run with a payload whose drop panics. A helper that
+    /// let the payload's drop unwind would die before counting its job, and the run would wait for it forever
+    /// (checked by hand: with the payload dropped outside `catch_unwind`, this test times out).
+    #[test]
+    fn a_payload_that_panics_on_drop_does_not_stop_the_run() {
+        a_helper_panic_ends_the_run(|| std::panic::panic_any(DropPanics));
+    }
+
+    /// Pass, written before the first run: a_helper_panic_ends_the_run with a payload whose drop panics with another
+    /// such payload (checked by hand: with the second payload dropped, not leaked, this test times out).
+    #[test]
+    fn a_payload_whose_drop_panics_again_does_not_stop_the_run() {
+        a_helper_panic_ends_the_run(|| std::panic::panic_any(Cascade));
     }
 }
