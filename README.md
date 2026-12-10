@@ -315,6 +315,10 @@ data, the global and node 0.
 
 ![Newton with the exact, the f64 dense and staircase, and the Broyden-updated Jacobians: steps and time](docs/figures/fast.svg)
 
+`team::Team` runs a short parallel phase on helper threads that spin for a bounded time (`Team::with_spin`, 300 us by
+default) after each job before they park, so that a phase of a few hundred microseconds is not paid for in thread
+wakeups; `team::Slots` holds one result per job.
+
 ### Solvers
 
 `Shooting` implements three traits of multisolver, and its family view a fourth, whose solvers run on any problem
