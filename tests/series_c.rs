@@ -26,6 +26,15 @@ mod common;
 const B: usize = 2;
 const M: usize = 8 * B;
 
+/// the larger of two errors, NaN if either is (`f64::max` returns the other operand)
+fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
 /// cos and sin of k theta_j on the grid of the parity
 fn sc(parity: Parity, j: usize, k: i64) -> (DD, DD) {
     let (s, c) = sin_cos_grid(parity, M, j, k);
@@ -127,12 +136,12 @@ impl<T: Probe> Problem<T> {
 }
 
 /// the relative error of every part (value, then the derivative parts) of the solution against the planted one,
-/// the larger of the real and the imaginary pair member
+/// the larger of the real and the imaginary pair member (a NaN in either is kept)
 fn errors<T: Probe>(f: &[Fl<T, B>; 2], fs: &[Fl<T, B>; 2]) -> Vec<f64> {
     (0..=T::parts().len())
         .map(|p| {
             let e = |k: usize| rel_err(&T::get(&f[k], p), &T::get(&fs[k], p));
-            e(0).max(e(1))
+            nan_max(e(0), e(1))
         })
         .collect()
 }
@@ -372,6 +381,71 @@ fn complex_table_is_per_order_factors() {
 #[test]
 fn complex_table_control_shifted_differs() {
     assert!(table_differs(false, true) > 0, "control did not fire");
+}
+
+/// `errors` keeps a NaN in either member of the pair. Pass: the error is NaN and `passes` is false when the real or
+/// the imaginary member of the solution is NaN.
+#[test]
+fn complex_errors_keep_nan_in_either_member() {
+    let p = problem::<DV>(Parity::Odd, true);
+    let nan = Fl::<DV, B>::splat(DD::from_f64(f64::NAN));
+    for k in 0..2 {
+        let mut f = p.fs;
+        f[k] = nan;
+        let e = errors(&f, &p.fs);
+        assert!(e[0].is_nan() && !passes::<DV>(&e), "member {k}: {e:?}");
+    }
+    assert!(passes::<DV>(&errors(&p.fs, &p.fs)));
+}
+
+/// the solutions of the planted problem in one lane type (its odd grid, kappa_r moved by `shift`) into the hash
+fn solution_hash<T: Probe>(h: &mut common::Fnv, shift: f64) {
+    let mut p = problem::<T>(Parity::Odd, true);
+    p.kappa[0] = p.kappa[0] + Fl::<T, B>::splat(DD::from_f64(shift));
+    let f = p.factor().solve(&p.d, p.omega, &p.kappa, &p.rhs);
+    f.iter().for_each(|f| common::probe::hash_parts(h, f));
+}
+
+/// the hash of the solutions over the lane types
+fn solution_hashes(shift: f64) -> u64 {
+    let mut h = common::Fnv::new();
+    solution_hash::<DV>(&mut h, shift);
+    solution_hash::<QV>(&mut h, shift);
+    solution_hash::<OV>(&mut h, shift);
+    solution_hash::<Du>(&mut h, shift);
+    solution_hash::<Qu>(&mut h, shift);
+    solution_hash::<Ou>(&mut h, shift);
+    solution_hash::<Dun<2>>(&mut h, shift);
+    solution_hash::<Qun<2>>(&mut h, shift);
+    solution_hash::<Oun<2>>(&mut h, shift);
+    solution_hash::<Jet<4>>(&mut h, shift);
+    solution_hash::<QJet<4>>(&mut h, shift);
+    solution_hash::<OJet<4>>(&mut h, shift);
+    solution_hash::<Fu>(&mut h, shift);
+    solution_hash::<Fun<2>>(&mut h, shift);
+    solution_hash::<Dtn<2>>(&mut h, shift);
+    h.0
+}
+
+/// the hash of `solution_hashes(0.0)` on every backend
+const SOLUTION_REFERENCE: u64 = 0xe5ca771d32f8ed93;
+
+/// The complex solutions' bytes (every part of both members in fifteen lane types) do not depend on multidouble's
+/// SIMD backend. Pass: the hash equals the reference, which CI checks on SSE2, AVX2, portable and NEON.
+#[test]
+fn complex_solution_bytes_match_reference() {
+    let h = solution_hashes(0.0);
+    println!("complex solutions hash {h:#018x}");
+    assert_eq!(
+        h, SOLUTION_REFERENCE,
+        "the complex solutions' bytes differ from the reference"
+    );
+}
+
+/// The control of `complex_solution_bytes_match_reference`: kappa_r moved by 1e-30 must change the hash.
+#[test]
+fn complex_solution_bytes_control_differs() {
+    assert_ne!(solution_hashes(1e-30), solution_hashes(0.0), "control did not fire");
 }
 
 /// A `Dc` lane carries a complex tangent of its own and is refused.
