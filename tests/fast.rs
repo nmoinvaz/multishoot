@@ -2,7 +2,7 @@
 //! LU against the dense f64 LU, and the mixed-precision Newton against the planted solution.
 mod common;
 
-use common::{as_pointwise, perturbed, Fnv, Planted};
+use common::{as_pointwise, perturbed, Cylinder, Fnv, Planted};
 use multishoot::lane::{Dtn, Fu, Fun, Lane};
 use multishoot::{BlockLanes, Double, Equations, ExtraRow, MixedLu, Quad, Shooting, Storage, DD};
 use multisolver::prec::{max_abs, nan_max, parts, widen};
@@ -102,7 +102,7 @@ fn four_tangents_control_base_precision_differs() {
 
 /// (|J x - b| / (|J| |x| + |b|) in max norms, |x - x_dense| / |x|) for the staircase solve x of J x = b: J the dense
 /// f64 Jacobian of `Fu` at z, b the residual there, x_dense the dense f64 LU's solve
-fn staircase_errors(sh: &Shooting<Planted<B>, B>, z: &[Vec<f64>]) -> (f64, f64) {
+fn staircase_errors<E: Equations<B>>(sh: &Shooting<E, B>, z: &[Vec<f64>]) -> (f64, f64) {
     let p = parts(z);
     let b = sh.residual::<Double>(&p, true).unwrap();
     let solve = |s: Storage| {
@@ -135,6 +135,52 @@ fn staircase_solves_the_f64_system() {
     let (back, dx) = staircase_errors(&sh, &perturbed(&zs, 1e-2));
     println!("staircase: backward error {back:.3e}, against the dense LU {dx:.3e}");
     assert!(back < 1e-13 && dx < 1e-8, "{back:e} {dx:e}");
+}
+
+/// the cylinder problem: two globals (lambda and nu) and two extra rows on the left data
+fn cylinder() -> (Shooting<Cylinder<B>, B>, Vec<Vec<f64>>) {
+    Cylinder::<B>::shooting(Cylinder::new(), 30)
+}
+
+/// `staircase_solves_the_f64_system` with two globals and two extra rows (the cylinder problem), at z* perturbed by
+/// 1e-2. Pass, as there: backward error below 1e-13, and the solution within 1e-8 of the dense LU's.
+#[test]
+fn staircase_solves_two_globals() {
+    let (sh, zs) = cylinder();
+    let (back, dx) = staircase_errors(&sh, &perturbed(&zs, 1e-2));
+    println!("staircase, two globals: backward error {back:.3e}, against the dense LU {dx:.3e}");
+    assert!(back < 1e-13 && dx < 1e-8, "{back:e} {dx:e}");
+}
+
+/// the Newton steps the mixed Newton is allowed on the cylinder problem, the 4 it takes (a pivot off by 1e-6 takes 5)
+const STEPS_TWO: usize = 4;
+
+/// the mixed Newton on the cylinder problem from z* perturbed by 1e-3, in the given storage: (its report, its solution)
+fn mixed_two(sh: &Shooting<Cylinder<B>, B>, zs: &[Vec<f64>], s: Storage) -> (multisolver::NewtonReport, Vec<Vec<f64>>) {
+    let mut z = perturbed(zs, 1e-3);
+    let rep = sh
+        .newton_mixed::<Double, Fu>(&mut z, &opts(1e-28, STEPS_TWO), s)
+        .unwrap();
+    (rep, z)
+}
+
+/// The mixed Newton with two globals, from z* perturbed by 1e-3, in staircase and dense storage. Pass: both converge
+/// to max |F| <= 1e-28 within `STEPS_TWO` steps, and their solutions agree to 1e-25 (both are the discrete solution;
+/// the two LUs only change the path).
+#[test]
+fn staircase_mixed_newton_two_globals() {
+    let (sh, zs) = cylinder();
+    let run = |s: Storage| mixed_two(&sh, &zs, s);
+    let ((rs, zst), (rd, zd)) = (run(Storage::Staircase), run(Storage::Dense));
+    let d = dist(&zst, &zd);
+    println!(
+        "mixed Newton, two globals: staircase max |F| {} in {} steps; dense {} in {}; apart {d:.2e}",
+        sci(&rs.fnorm),
+        rs.fnorm.len() - 1,
+        sci(&rd.fnorm),
+        rd.fnorm.len() - 1
+    );
+    assert!(rs.converged && rd.converged && d < 1e-25, "{d:e}");
 }
 
 /// Newton's settings
@@ -663,8 +709,8 @@ fn assembled_bytes_control_one_ulp_differs() {
     assert!(a[0] != b[0] && a[1] != b[1], "control did not fire");
 }
 
-/// The layout checks of the fast path. Pass: the staircase storage refuses a second extra row, an extra row on node
-/// 1 and a row_scale of the wrong length, which the dense f64 Jacobian also refuses, as it does a system that is
+/// The layout checks of the fast path. Pass: the staircase storage refuses an extra row more or fewer than the
+/// globals, an extra row on node 1 and a row_scale of the wrong length, which the dense f64 Jacobian also refuses, as it does a system that is
 /// not square.
 #[test]
 fn staircase_refuses_other_layouts() {
@@ -678,6 +724,22 @@ fn staircase_refuses_other_layouts() {
     let (mut sh, zs) = planted();
     let i = sh.off_node(1);
     sh.extra[0].terms.push((i, DD::ONE));
+    assert!(sh.jacobian_staircase::<Fu>(&parts(&zs), true).is_err());
+    // two globals: a third extra row, one row too few, and the second row on node 1 are refused; the problem as it
+    // is factors (the control)
+    let (mut sh, zs) = cylinder();
+    assert!(sh.jacobian_staircase::<Fu>(&parts(&zs), true).is_ok());
+    let og = sh.off_global();
+    sh.extra.push(ExtraRow {
+        terms: vec![(og + 1, DD::ONE)],
+        rhs: DD::ZERO,
+    });
+    assert!(sh.jacobian_staircase::<Fu>(&parts(&zs), true).is_err());
+    sh.extra.truncate(1);
+    assert!(sh.jacobian_staircase::<Fu>(&parts(&zs), true).is_err());
+    let (mut sh, zs) = cylinder();
+    let i = sh.off_node(1);
+    sh.extra[1].terms.push((i, DD::ONE));
     assert!(sh.jacobian_staircase::<Fu>(&parts(&zs), true).is_err());
     // a row_scale of the wrong length, refused by both storages; the right length is accepted (the control)
     let (mut sh, zs) = scaled();
@@ -899,6 +961,24 @@ mod controls {
         }
     }
 
+    /// the staircase controls fail `staircase_solves_two_globals`
+    #[test]
+    fn staircase_pivot_and_link_fail_two_globals() {
+        for ctl in [Control::StaircasePivot, Control::StaircaseLink] {
+            let (mut sh, zs) = cylinder();
+            sh.set_control(ctl);
+            let z = perturbed(&zs, 1e-2);
+            // a factorization that stops on a zero pivot is the control firing too
+            if let Err(e) = sh.jacobian_staircase::<Fu>(&parts(&z), true) {
+                println!("control {ctl:?}, two globals: the factorization stops: {e}");
+                continue;
+            }
+            let (back, dx) = staircase_errors(&sh, &z);
+            println!("control {ctl:?}, two globals: backward error {back:.3e}, against the dense LU {dx:.3e}");
+            assert!(back >= 1e-13 || dx >= 1e-8, "control {ctl:?} did not fire");
+        }
+    }
+
     /// the state read in half its parts (the quad-double state in double-double) keeps the quad-double mixed Newton
     /// above the 1e-60 of `mixed_newton_reaches_quad_double`, in the same 6 steps
     #[test]
@@ -934,6 +1014,17 @@ mod controls {
             "control, half parts: quad-double quasi mixed Newton {info:?}, max |F| {}",
             sci(&rep.fnorm)
         );
+        assert!(!rep.converged, "control did not fire");
+    }
+
+    /// a pivot off by 1e-6 slows the two-global mixed Newton: it must not converge in the `STEPS_TWO` steps
+    /// `staircase_mixed_newton_two_globals` allows
+    #[test]
+    fn staircase_pivot_slows_the_two_global_newton() {
+        let (mut sh, zs) = cylinder();
+        sh.set_control(Control::StaircasePivot);
+        let (rep, _) = mixed_two(&sh, &zs, Storage::Staircase);
+        println!("control, pivot, two globals: max |F| {}", sci(&rep.fnorm));
         assert!(!rep.converged, "control did not fire");
     }
 
