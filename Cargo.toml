@@ -20,8 +20,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/lean", "/scripts"]
 # zero 8-row blocks, which brings an octo-double solve from 3.6 to 5.1 times ODLu's to 1.2 to 1.3 times
 multidouble = "7.0.2"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count; 0.3.3: NewtonReport's
-# non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2
-multisolver = "0.4.1"
+# non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2; 0.4.2: no call of the platform's
+# libm, and the weak subspace's Ritz eigensystem from multidouble's eigh
+multisolver = "0.4.2"
 rayon = "1.10"
 
 [features]
