@@ -17,8 +17,9 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/lean", "/scripts"]
 # DMat::apply_lane; 6.9.0: the libm-free f64 hypot, atan2, exp and ln; 6.10.0: f64 exp, ln and atan2 rounded from a
 # fast approximation (4 to 8 ns, the same bits), and the quad- and octo-double LUs in panels from n = 32 and 24;
 # 7.0.0: Octo's LU is ODMixedLu, a quad-double LU refined in octo-double; 7.0.2: its refinement skips the Jacobian's
-# zero 8-row blocks, which brings an octo-double solve from 3.6 to 5.1 times ODLu's to 1.2 to 1.3 times
-multidouble = "7.0.2"
+# zero 8-row blocks, which brings an octo-double solve from 3.6 to 5.1 times ODLu's to 1.2 to 1.3 times; 7.1.0: the
+# public dd::pow2i and dd::ilog2 that bits re-exports
+multidouble = "7.1.0"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count; 0.3.3: NewtonReport's
 # non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2; 0.4.2: no call of the platform's
 # libm, and the weak subspace's Ritz eigensystem from multidouble's eigh

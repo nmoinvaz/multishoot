@@ -1,24 +1,9 @@
-//! Powers of two and binary exponents taken from an f64's bits, so that no scale the engine picks depends on the
-//! platform's libm or on how the compiler evaluates `f64::powi`.
+//! Powers and binary exponents that depend neither on the platform's libm nor on how the compiler evaluates
+//! `f64::powi`: powers of two and exponents from an f64's bits (multidouble's), and integer powers in compiler-rt's
+//! order.
 
-/// 2^e, exact for -1074 <= e <= 1023
-pub(crate) const fn pow2(e: i32) -> f64 {
-    if e >= -1022 {
-        f64::from_bits(((e + 1023) as u64) << 52)
-    } else {
-        f64::from_bits(1u64 << (e + 1074))
-    }
-}
-
-/// floor(log2 a) for finite a > 0, from the exponent bits (a subnormal a scaled up by 2^64 first)
-pub(crate) fn ilog2(a: f64) -> i32 {
-    let (a, off) = if a < f64::MIN_POSITIVE {
-        (a * pow2(64), -64)
-    } else {
-        (a, 0)
-    };
-    ((a.to_bits() >> 52) & 0x7ff) as i32 - 1023 + off
-}
+// 2^e, exact for -1074 <= e <= 1023, and floor(log2 a) for finite a > 0, from the exponent bits
+pub(crate) use multidouble::dd::{ilog2, pow2i as pow2};
 
 /// base^n by binary powering, the products in the order of compiler-rt's `__powidf2`: the run-time bits of
 /// `base.powi(n)` where that calls `__powidf2`, and the same bits on every target. The optimizer may fold `powi` with
