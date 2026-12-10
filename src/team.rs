@@ -64,8 +64,10 @@ fn has_work(sh: &Shared) -> bool {
 fn run_one(sh: &Shared, i: usize) {
     // SAFETY: `run` keeps the closure alive until `done` reaches the job count, and `i` was taken from this generation
     let f = unsafe { (*sh.job.get()).expect("team job") };
-    if catch_unwind(AssertUnwindSafe(|| unsafe { (*f)(i) })).is_err() {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| unsafe { (*f)(i) })) {
         sh.panicked.store(true, Relaxed);
+        // a payload whose drop panics must not unwind past the count below
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
     }
     sh.done.fetch_add(1, Release);
 }
@@ -84,7 +86,7 @@ fn worker(sh: Arc<Shared>) {
             continue;
         }
         std::hint::spin_loop();
-        spins += 1;
+        spins = spins.wrapping_add(1);
         if spins.is_multiple_of(64) && idle.elapsed() > sh.spin {
             let mut g = sh.lock.lock().unwrap();
             sh.parked.fetch_add(1, SeqCst);
@@ -118,17 +120,22 @@ impl Team {
             cv: Condvar::new(),
             spin,
         });
-        let handles = (0..helpers)
-            .map(|i| {
-                let s = sh.clone();
-                std::thread::Builder::new()
-                    .name(format!("multishoot-team-{i}"))
-                    .stack_size(64 << 20)
-                    .spawn(move || worker(s))
-                    .expect("team thread")
-            })
-            .collect();
-        Team { sh, gen: 0, handles }
+        // the team exists before its helpers, so a spawn that fails drops it and stops the helpers already started
+        let mut team = Team {
+            sh,
+            gen: 0,
+            handles: Vec::with_capacity(helpers),
+        };
+        for i in 0..helpers {
+            let s = team.sh.clone();
+            let h = std::thread::Builder::new()
+                .name(format!("multishoot-team-{i}"))
+                .stack_size(64 << 20)
+                .spawn(move || worker(s))
+                .expect("team thread");
+            team.handles.push(h);
+        }
+        team
     }
 
     /// the threads that run jobs, the caller included
@@ -159,7 +166,7 @@ impl Team {
         let mut spins = 0u32;
         while sh.done.load(Acquire) < n {
             std::hint::spin_loop();
-            spins += 1;
+            spins = spins.wrapping_add(1);
             if spins.is_multiple_of(4096) {
                 std::thread::yield_now();
             }
@@ -300,5 +307,52 @@ mod tests {
         assert!(c.iter().all(|&k| k == 1), "the team is broken after a panic: {c:?}");
         let ok = catch_unwind(AssertUnwindSafe(|| t.run(10, &|_| {})));
         assert!(ok.is_ok(), "control: a run without a panic panicked");
+    }
+
+    /// a panic payload whose drop panics
+    struct DropPanics;
+
+    impl Drop for DropPanics {
+        fn drop(&mut self) {
+            panic!("the payload's drop");
+        }
+    }
+
+    /// Pass, written before the first run: in a run of 64 jobs on two spinning helpers, each job run on a helper
+    /// panics with a payload whose drop panics as well (a job on the caller waits, at most 5 s, until a helper has
+    /// taken one, so that helpers run some even when they start late). The run panics within 30 s,
+    /// once every job is done, and the team then runs 12 jobs once each. A helper that let the payload's drop unwind
+    /// would die before counting its job, and the run would wait for it forever (checked by hand: with the payload
+    /// dropped outside `catch_unwind`, this test times out).
+    #[test]
+    fn a_payload_that_panics_on_drop_does_not_stop_the_run() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut t = Team::new(2);
+            let on_helper = AtomicU32::new(0);
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                t.run(64, &|_| {
+                    if std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.starts_with("multishoot-team-"))
+                    {
+                        on_helper.fetch_add(1, Relaxed);
+                        std::panic::panic_any(DropPanics);
+                    }
+                    let t0 = Instant::now();
+                    while on_helper.load(Relaxed) == 0 && t0.elapsed() < Duration::from_secs(5) {
+                        std::thread::yield_now();
+                    }
+                })
+            }));
+            let c = counts(&mut t, 12, None);
+            let _ = tx.send((r.is_err(), on_helper.load(Relaxed), c));
+        });
+        let (panicked, on_helper, c) = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the run did not return");
+        assert!(on_helper > 0, "no job ran on a helper");
+        assert!(panicked, "the run did not panic");
+        assert!(c.iter().all(|&k| k == 1), "the team is broken after the panic: {c:?}");
     }
 }
