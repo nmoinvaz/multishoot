@@ -358,7 +358,7 @@ or as a dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-multishoot = "6.0"
+multishoot = "7.0"
 ```
 
 It needs Rust 1.89 or later. It re-exports multidouble and multisolver, so it needs no other dependency. The feature
