@@ -261,6 +261,7 @@ precision reads its leading parts, so the projected rows are exact to the precis
 | `Mobius` | the variable τ = t / t_l, t = (1 - w) / (1 + a w), of a series about w = 1 summed at w_l (τ = 1): w's coefficients, the products with w by a two-term recurrence, w^j d/dw (j = 0, 1, 2) as polynomials in τ, the sum at the node |
 | `LaneConst` | a constant held in octo-double and applied in each lane's own precision; `LaneConst::recip(k)` is 1/k rounded part by part |
 | `sonic_series`, `SonicSystem`, `SonicOpts`, `SeriesNum` | the series about a sonic point of a pointwise first-order system F(s, y, y') = 0, in double-double or a field of lanes: order 1 by Newton's method from the caller's guess, which picks the branch, each later order by its affine system |
+| `trunc::mul`, `div`, `powr`, `exp`, `deriv`, `integ`, `compose`, `invert`, `shift`, `horner` | truncated power series of any `SeriesNum` to order n, the operations a `SonicSystem`'s residual is formed from: products, quotients, f^(p/q) from the caller's f_0^(p/q), exp, the derivative and antiderivative, composition, reversion, the shift to another point and the sum; `mul_k`, `lin`, `add`, `sub` and `scale` with them |
 
 At a regular singular point x = 0, a field that the equations slave meets at order k the periodic system
 (ω D + diag κ_k) f_k = r_k: κ_k holds the indicial k and the field's own coefficient, r_k the orders below.

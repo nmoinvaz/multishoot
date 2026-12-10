@@ -87,6 +87,7 @@ pub mod sonic;
 pub mod sub;
 pub mod table;
 pub mod taylor;
+pub mod trunc;
 
 pub use equations::{Equations, State, Work};
 pub use family::{BorderedLu, InGlobal};
