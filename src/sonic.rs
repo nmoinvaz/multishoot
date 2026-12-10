@@ -31,6 +31,9 @@ use crate::bits::pow2;
 use crate::lane::Lane;
 use multidouble::dd::DD;
 use multidouble::field::Fl;
+use multidouble::precision::Precision;
+use multidouble::simd::Native;
+use multisolver::singularity::Cx;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 /// A number of the series: the four operations, constants, and the size that chooses a pivot
@@ -85,6 +88,28 @@ impl<T: Lane, const B: usize> SeriesNum for Fl<T, B> {
                 m.max(x.abs())
             }
         })
+    }
+}
+
+impl<P: Precision<Native>> SeriesNum for Cx<P> {
+    fn cst(c: DD) -> Self {
+        Cx::real(P::from_dd(c))
+    }
+    fn pivot_size(&self) -> f64 {
+        cx_size(*self)
+    }
+    fn scale_size(&self) -> f64 {
+        cx_size(*self)
+    }
+}
+
+/// |z| from the parts rounded to f64, NaN where either part is NaN
+fn cx_size<P: Precision<Native>>(z: Cx<P>) -> f64 {
+    let (re, im) = z.to_f64();
+    if re.is_nan() || im.is_nan() {
+        f64::NAN
+    } else {
+        z.abs()
     }
 }
 

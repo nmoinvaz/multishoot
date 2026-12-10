@@ -1,8 +1,8 @@
 //! Truncated power series over a number of the series (`SeriesNum`): products, quotients, powers, sums, derivatives,
 //! antiderivatives, composition, reversion and the shift to another point, each to a given order n (n + 1
-//! coefficients, lowest first). The number is double-double (`DD`) or a field of lanes (`Fl<T, B>`, so that a series
-//! in an endpoint map carries the tangents and jets of the unknowns it depends on); only the four operations and
-//! negation are used, so one code serves both.
+//! coefficients, lowest first). The number is double-double (`DD`), a field of lanes (`Fl<T, B>`, so that a series in
+//! an endpoint map carries the tangents and jets of the unknowns it depends on) or a complex number (multisolver's
+//! `Cx<P>`); only the four operations and negation are used, so one code serves them all.
 //!
 //! These are the operations a `SonicSystem`'s residual is formed from. Each takes its inputs to the order it names
 //! and panics on a shorter slice.
