@@ -9,7 +9,8 @@
 //!   `x` is the position of the node; row 193 is None;
 //! - `planted_nan`: a NaN planted in unknown (q, p) of node n, for every node, field and point in {0, 1, 7, 8, 15},
 //!   makes the residual non-finite first in the lowest block that reads node n or is matched to it. `locate` of that
-//!   first non-finite row gives that block and, where the block is matched to node n, the planted field q and point p;
+//!   first non-finite row, as Newton reports it (multisolver's `NewtonReport::non_finite_row`, with
+//!   `Stop::NotFinite`), gives that block and, where the block is matched to node n, the planted field q and point p;
 //!   a NaN in the left data is first in block 0 (`Left`) and one in the right data in block K (`Right`);
 //! - `planted_extra`: a NaN as the right-hand side of extra row r makes row `row_extra() + r` the first non-finite
 //!   row, and `locate` gives `Extra { index: r }`, for r = 0 and for a second extra row;
@@ -30,7 +31,7 @@ use common::{Fnv, Planted};
 use multishoot::locate::{BlockKind, RowLocation};
 use multishoot::periodic::Parity;
 use multishoot::{Double, ExtraRow, Plan, Shooting, DD};
-use multisolver::prec::parts;
+use multisolver::newton::Stop;
 
 const B: usize = 2;
 const M: usize = 8 * B;
@@ -151,10 +152,12 @@ fn round_trip_control() {
     assert!(!shift && !swap, "control did not fire");
 }
 
-/// the first non-finite row of the residual at z
+/// the first non-finite row of the residual at z, as Newton reports it when it stops there
 fn first_bad(sh: &Sh, z: &[Vec<f64>]) -> Option<usize> {
-    let f = sh.residual::<Double>(&parts(z), true).unwrap();
-    f.iter().position(|v| !v.hi.is_finite())
+    let mut z = z.to_vec();
+    let rep = sh.newton::<Double>(&mut z, &Default::default()).unwrap();
+    assert!(rep.non_finite_row.is_none() || rep.stop == Stop::NotFinite);
+    rep.non_finite_row
 }
 
 /// the lowest block that reads node n or is matched to it
