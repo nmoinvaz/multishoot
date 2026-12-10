@@ -256,6 +256,8 @@ precision reads its leading parts, so the projected rows are exact to the precis
 | `Derivative` | the D a solve applies: `DMat`, `DMatC` with its remainders on the quad- and octo-double lanes, or the caller's own, which may form the refinement residual on its own threads |
 | `PeriodicLu::solve_at`, `Refine` | `solve` for one jet order alone, bit for bit, for a series formed one order at a time; the refinement steps |
 | `series_lus` | the factors of every order's ω D + diag κ_k, k = 0..=K, from ω D formed once |
+| `PeriodicLuC`, `series_lus_c` | the same for a complex ω and κ: the factors of the doubled real system `[[ω_r D + κ_r, −(ω_i D + κ_i)], [ω_i D + κ_i, ω_r D + κ_r]]` on the pair (f_r, f_i), at zero imaginary parts holding `PeriodicLu`'s bits in the diagonal blocks |
+| `PeriodicLuC::solve`, `solve_at` | the pair's system in every lane but `Dc`, refined, differentiated and jet-ordered as `PeriodicLu::solve` is, with the complex product written out in four lane products |
 | `Mobius` | the variable τ = t / t_l, t = (1 - w) / (1 + a w), of a series about w = 1 summed at w_l (τ = 1): w's coefficients, the products with w by a two-term recurrence, w^j d/dw (j = 0, 1, 2) as polynomials in τ, the sum at the node |
 | `LaneConst` | a constant held in octo-double and applied in each lane's own precision; `LaneConst::recip(k)` is 1/k rounded part by part |
 | `sonic_series`, `SonicSystem`, `SonicOpts`, `SeriesNum` | the series about a sonic point of a pointwise first-order system F(s, y, y') = 0, in double-double or a field of lanes: order 1 by Newton's method from the caller's guess, which picks the branch, each later order by its affine system |
