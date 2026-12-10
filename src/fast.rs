@@ -374,7 +374,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         StaircaseControl::None
     }
 
-    /// The column groups of the staircase storage: the left data, then each node with a copy of the global first,
+    /// The column groups of the staircase storage: the left data, then each node with a copy of the globals first,
     /// then the right data with one
     fn staircase_groups(&self) -> Vec<ColumnGroup> {
         let m = Self::M;
@@ -401,22 +401,30 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// The f64 Jacobian of `jacobian_f64` built block by block and factored in staircase storage (multidouble's
     /// `StaircaseLu`), never forming the dense matrix. Every block's columns are computed first (in parallel with
     /// `par`) by the same evaluations as the dense Jacobian's, so the blocks hold its entries. It needs a square system
-    /// with one global (`NG` = 1) and one extra row, whose terms lie on the left data, the global and node 0.
+    /// with as many extra rows as globals (`NG` of each, at least one), whose terms lie on the left data, the globals
+    /// and node 0.
     pub fn jacobian_staircase<T: Lane>(&self, z: &[&[f64]], par: bool) -> Result<StaircaseLu, String> {
         self.check_z::<Double>(z)?;
-        if !self.is_square() || E::NG != 1 || self.extra.len() != 1 {
+        let ng = E::NG;
+        if !self.is_square() || ng == 0 || self.extra.len() != ng {
             return Err(format!(
-                "jacobian_staircase: a square system with one global and one extra row, not {} globals and {} rows",
-                E::NG,
+                "jacobian_staircase: a square system with as many extra rows as globals, not {} globals and {} rows",
+                ng,
                 self.extra.len()
             ));
         }
         let (l, m, og) = (self.len(), Self::M, self.off_global());
-        let row0 = &self.extra[0];
-        if let Some(&(i, _)) = row0.terms.iter().find(|&&(i, _)| i >= self.off_node(1) && i != og) {
-            return Err(format!(
-                "jacobian_staircase: the extra row's unknown {i} is not on the left data, the global or node 0"
-            ));
+        let globals = og..og + ng;
+        for row in &self.extra {
+            if let Some(&(i, _)) = row
+                .terms
+                .iter()
+                .find(|&&(i, _)| i >= self.off_node(1) && !globals.contains(&i))
+            {
+                return Err(format!(
+                    "jacobian_staircase: the extra row's unknown {i} is not on the left data, the globals or node 0"
+                ));
+            }
         }
         if !self.row_scale.is_empty() && self.row_scale.len() != l {
             return Err(format!("row_scale has {} factors for {l} rows", self.row_scale.len()));
@@ -443,15 +451,15 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let gc = gs.clone();
         let fill = |b: usize, w: &mut [f64], ld: usize, r0: usize| -> Result<(), String> {
             let (p, q) = (gc[b], gc[b + 1]);
-            let np = p.len();
-            // the column of z index zi in this step: group p, then group q; the global is q's copy
+            let (np, nq) = (p.len_for(ng), q.len_for(ng));
+            // the column of z index zi in this step: group p, then group q; the globals are q's copies
             let pos = |zi: usize| -> Result<usize, String> {
-                if zi == og {
-                    Ok(np)
+                if globals.contains(&zi) {
+                    Ok(np + zi - og)
                 } else if zi >= p.zoff && zi < p.zoff + p.zlen {
-                    Ok(p.param as usize + zi - p.zoff)
+                    Ok(np - p.zlen + zi - p.zoff)
                 } else if zi >= q.zoff && zi < q.zoff + q.zlen {
-                    Ok(np + q.param as usize + zi - q.zoff)
+                    Ok(np + nq - q.zlen + zi - q.zoff)
                 } else {
                     Err(format!(
                         "jacobian_staircase: block {b}'s unknown {zi} outside its two groups"
@@ -476,33 +484,29 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 w[pos(t + r)? * ld + r0 + r] -= 1.0;
             }
             // projected rows: their pinned unknowns must lie in the block's two groups
-            self.project_f64_block(b, w, ld, r0, np + q.len(), |zi| pos(zi).ok(), |_| None)?;
+            self.project_f64_block(b, w, ld, r0, np + nq, |zi| pos(zi).ok(), |_| None)?;
             for r in 0..E::NF * m {
                 let s = scale(rb + r);
                 if s != 1.0 {
-                    for c in 0..np + q.len() {
+                    for c in 0..np + nq {
                         w[c * ld + r0 + r] *= s;
                     }
                 }
             }
             if b == 0 {
-                let s = scale(self.row_extra());
-                for &(i, wt) in &row0.terms {
-                    w[pos(i)? * ld + r0 - 1] += wt.hi * s;
+                // the extra rows, in order, just above the block's rows
+                for (j, row) in self.extra.iter().enumerate() {
+                    let s = scale(self.row_extra() + j);
+                    for &(i, wt) in &row.terms {
+                        w[pos(i)? * ld + r0 - ng + j] += wt.hi * s;
+                    }
                 }
             }
             Ok(())
         };
-        StaircaseLu::factor_control(
-            l,
-            gs,
-            &rblocks,
-            self.row_extra(),
-            og,
-            fill,
-            par,
-            self.staircase_control(),
-        )
+        let irows0: Vec<usize> = (self.row_extra()..self.row_extra() + ng).collect();
+        let iparams: Vec<usize> = (og..og + ng).collect();
+        StaircaseLu::factor_params(l, gs, &rblocks, &irows0, &iparams, fill, par, self.staircase_control())
     }
 
     /// The mixed-precision Newton step at z (PARTS part arrays of P): F in P, the f64 Jacobian of lanes T at z's
