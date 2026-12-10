@@ -56,6 +56,8 @@
 //! * [`table`]: the Taylor series of a problem's coefficient functions about the start of each step of a path, every
 //!   step cut by the width at which the stored series have converged, and the shifted jets at any point between;
 //! * [`lane`]: the lane types the engine is generic over, and constants in each lane's own precision;
+//! * [`team`]: a fork-join team of helper threads that spin before they park, for parallel phases too short for a
+//!   pool's wakeups, and slots for its jobs' results;
 //! * [`locate`]: a residual row, as a solver reports it, named by its block, node, field, point and lane
 //!   ([`Shooting::locate`]), and an unknown, as a Jacobian column or a Newton correction is indexed, named by its node,
 //!   field, point and lane ([`Shooting::locate_unknown`]);
@@ -87,6 +89,7 @@ pub mod sonic;
 pub mod sub;
 pub mod table;
 pub mod taylor;
+pub mod team;
 pub mod trunc;
 
 pub use equations::{Equations, State, Work};
