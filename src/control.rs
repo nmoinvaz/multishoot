@@ -67,6 +67,14 @@ pub enum Control {
     /// the periodic solve at a nonzero rate with the refinement residual of its quad- and octo-double tangents formed
     /// without the rate's shift, so that the refinement converges to the tangent of the system at rate zero
     RateResidual,
+    /// the complex periodic solve ([`crate::series_c::PeriodicLuC`]) with the sign of the imaginary part of omega
+    /// flipped in the refinement residual and in the right-hand sides of tangents and jet orders, the factors' unchanged
+    ComplexConjugate,
+    /// the complex periodic factors formed with the signs of the 2M x 2M form's off-diagonal blocks swapped: those
+    /// of the conjugate system (set when the factors are formed, `PeriodicLuC::factor_controlled`)
+    ComplexBlockSign,
+    /// the complex periodic factors formed without the imaginary part of kappa (`PeriodicLuC::factor_controlled`)
+    ComplexKappaImag,
     /// the Moebius variable ([`crate::mobius::Mobius`]) with the sign of a flipped in w(tau) and in the products with
     /// w, its derivative polynomials unchanged
     MobiusSign,

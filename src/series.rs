@@ -116,15 +116,15 @@ pub struct PeriodicLu {
 
 /// omega D column-major with the leading dimension of the factors, hi and lo parts: the matrix every order's L adds
 /// its diagonal to, formed once for a table of orders
-struct Base {
-    m: usize,
-    ld: usize,
-    hi: Vec<f64>,
-    lo: Vec<f64>,
+pub(crate) struct Base {
+    pub(crate) m: usize,
+    pub(crate) ld: usize,
+    pub(crate) hi: Vec<f64>,
+    pub(crate) lo: Vec<f64>,
 }
 
 impl Base {
-    fn new<const B: usize>(d: &DMat<B>, omega: DD) -> Self {
+    pub(crate) fn new<const B: usize>(d: &DMat<B>, omega: DD) -> Self {
         let m = 8 * B;
         let ld = ld_for(m);
         let (mut hi, mut lo) = (vec![0.0; ld * m], vec![0.0; ld * m]);
@@ -213,7 +213,7 @@ impl Base {
 
 /// the solution (f_re, f_im) of the 2M x 2M real form of the complex tangents' system by its factors, the right-hand
 /// side (re, im)
-fn solve_complex<const B: usize>(lu2: &DDLu, re: &Fl<DV, B>, im: &Fl<DV, B>) -> [Fl<DV, B>; 2] {
+pub(crate) fn solve_complex<const B: usize>(lu2: &DDLu, re: &Fl<DV, B>, im: &Fl<DV, B>) -> [Fl<DV, B>; 2] {
     let m = 8 * B;
     let (mut hh, mut ll) = (vec![0.0; m], vec![0.0; m]);
     let mut b = vec![DD::ZERO; 2 * m];
