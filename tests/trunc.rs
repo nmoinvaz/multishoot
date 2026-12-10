@@ -1,13 +1,15 @@
 //! The truncated series of `trunc` against series known in closed form, with the references formed in quad-double:
 //! products, quotients and powers of exp(t), the binomial series and rational functions; exp of ln(1 + t); the
 //! derivative, antiderivative, composition, reversion and shift; Horner's sum. The same code runs on a field of lanes
-//! (bit for bit the double-double scalars, lane by lane). Each check has a control fed a wrong result.
+//! (bit for bit the double-double scalars, lane by lane) and on complex double-doubles. Each check has a control fed
+//! a wrong result.
 #![allow(clippy::needless_range_loop)]
 use multishoot::lane::DV;
 use multishoot::multidouble::dd::split;
 use multishoot::multidouble::qd::QD;
+use multishoot::multisolver::singularity::Cx;
 use multishoot::trunc::{add, compose, deriv, div, exp, horner, integ, invert, lin, mul, powr, scale, shift, sub};
-use multishoot::{Fl, DD};
+use multishoot::{Double, Fl, SeriesNum, DD};
 
 const N: usize = 20;
 /// the unit roundoff of double-double, 2^-106
@@ -265,4 +267,55 @@ fn lanes_are_the_scalars_bit_for_bit() {
     let c0 = DD::new(cs[0].hi.next_up(), cs[0].lo);
     let want0 = ops_dd(&e(c0), &f(c0));
     assert!((0..=N).any(|k| bits(got[0][k].get(0)) != bits(want0[0][k])));
+}
+
+/// Complex double-doubles (`Cx<Double>` as a `SeriesNum`): exp(i t) = sum (i t)^k / k! to 1e-29 relative per part
+/// (absolute where the part is zero), each order's division by m through `Cx`'s scaled reciprocal; 1 / (1 - i t) = sum (i t)^k and (1 + i t)^2 = 1 + 2 i t - t^2, exact. The sizes:
+/// |3 + 4 i| = 5, and NaN where a part is NaN.
+/// Controls: exp's result with one coefficient's imaginary part off by 1e-27 fails, and a NaN imaginary part is not
+/// read as a size.
+#[test]
+fn complex_series() {
+    type C = Cx<Double>;
+    let parts =
+        |v: &[C]| -> (Vec<DD>, Vec<DD>) { (v.iter().map(|z| z.re).collect(), v.iter().map(|z| z.im).collect()) };
+    // i^k / k!: real at even k, imaginary at odd, the signs + + - - by k mod 4
+    let ik = |k: usize, mag: QD| -> (QD, QD) {
+        let s = if k % 4 < 2 { mag } else { q(0.0) - mag };
+        if k.is_multiple_of(2) {
+            (s, q(0.0))
+        } else {
+            (q(0.0), s)
+        }
+    };
+    let e1 = exp_series(q(1.0), N);
+    let (want_re, want_im): (Vec<QD>, Vec<QD>) = (0..=N).map(|k| ik(k, e1[k])).unzip();
+    let it = lin(C::from_f64(0.0, 0.0), C::from_f64(0.0, 1.0), N);
+    let (re, im) = parts(&exp(&it, N));
+    check("complex exp re", &re, &want_re, 1e-29);
+    check("complex exp im", &im, &want_im, 1e-29);
+
+    let mut one = vec![C::from_f64(0.0, 0.0); N + 1];
+    one[0] = C::from_f64(1.0, 0.0);
+    let (re, im) = parts(&div(&one, &lin(C::from_f64(1.0, 0.0), C::from_f64(0.0, -1.0), N), N));
+    let (want_re, want_im): (Vec<QD>, Vec<QD>) = (0..=N).map(|k| ik(k, q(1.0))).unzip();
+    check("complex div re", &re, &want_re, 0.0);
+    check("complex div im", &im, &want_im, 0.0);
+
+    let (re, im) = parts(&powr(
+        &lin(C::from_f64(1.0, 0.0), C::from_f64(0.0, 1.0), 3),
+        2,
+        1,
+        C::from_f64(1.0, 0.0),
+        3,
+    ));
+    check("complex powr re", &re, &[q(1.0), q(0.0), q(-1.0), q(0.0)], 0.0);
+    check("complex powr im", &im, &[q(0.0), q(2.0), q(0.0), q(0.0)], 0.0);
+
+    let z = C::from_f64(3.0, 4.0);
+    assert_eq!((z.pivot_size(), z.scale_size()), (5.0, 5.0));
+    let nan = C::from_f64(f64::INFINITY, f64::NAN);
+    assert!(nan.pivot_size().is_nan() && nan.scale_size().is_nan());
+    // control: the size taken from the real part alone misses the NaN
+    assert!(!nan.re.hi.abs().is_nan());
 }
