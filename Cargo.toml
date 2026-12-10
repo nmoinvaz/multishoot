@@ -24,8 +24,9 @@ multidouble = "7.3.0"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count; 0.3.3: NewtonReport's
 # non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2; 0.4.2: no call of the platform's
 # libm, and the weak subspace's Ritz eigensystem from multidouble's eigh; 0.5.0: Armijo's rule, the caller's merit and
-# step observer in the damped loops, and a step retried with new factors counted once against max_iter
-multisolver = "0.5.0"
+# step observer in the damped loops, and a step retried with new factors counted once against max_iter; 0.6.0: the
+# trial's own correction rule (Damping::Own), the ladder's caller factors and observer, and series_given
+multisolver = "0.6.0"
 rayon = "1.10"
 
 [features]
