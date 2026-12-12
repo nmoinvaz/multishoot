@@ -511,8 +511,9 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     }
 
     /// The mode matrix at a real rate in the staircase storage of `jacobian_staircase`, never forming the dense
-    /// matrix. Each block's columns are `mode_matrix_real`'s at `Double` (the same evaluations at the rate), rounded to
-    /// f64, with the targets' -1, the projected rows and `row_scale` as in the Jacobian's blocks. The globals are held:
+    /// matrix. Each block's columns are `mode_matrix_real`'s at `Double` (the same evaluations at the rate), with the
+    /// targets' -1 and the projected rows (Pi on the double-double columns, Pi' on the pinned unknowns) formed in
+    /// double-double and rounded once to f64, then `row_scale` as in the Jacobian's blocks. The globals are held:
     /// their columns are zero and the extra rows are replaced by one unit row per global, so with a right side whose
     /// last NG entries are zero the solve's first off_global() entries solve the mode matrix's system and its globals
     /// are zero. Its f64 entries make it the factors of an iteration (inverse iteration on the rate), not an exact
@@ -596,6 +597,9 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 }
             };
             let rb = self.row_block(b);
+            let nr = E::NF * m;
+            // each column's block rows in double-double, so the projection acts before the one rounding
+            let mut ddc: HashMap<usize, Vec<DD>> = HashMap::new();
             for &i in &by_block[b] {
                 let (seed, col) = (tasks[i].1, &cols[i]);
                 for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
@@ -603,16 +607,31 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                         continue;
                     }
                     let c = pos(cj)?;
+                    let e = ddc.entry(c).or_insert_with(|| vec![DD::ZERO; nr]);
                     for r in Self::task_rows(seed, jj) {
+                        e[r] = col[r];
                         w[c * ld + r0 + r] = col[r].hi;
                     }
                 }
             }
             let t = self.block_target(b);
-            for r in 0..E::NF * m {
-                w[pos(t + r)? * ld + r0 + r] -= 1.0;
+            for r in 0..nr {
+                let c = pos(t + r)?;
+                w[c * ld + r0 + r] -= 1.0;
+                if let Some(e) = ddc.get_mut(&c) {
+                    e[r] = e[r] - DD::ONE;
+                    w[c * ld + r0 + r] = e[r].hi;
+                }
             }
-            self.project_f64_block(b, w, ld, r0, np + nq, |zi| pos(zi).ok(), |_| None)?;
+            self.project_f64_block(
+                b,
+                w,
+                ld,
+                r0,
+                np + nq,
+                |zi| pos(zi).ok(),
+                |j| ddc.get(&j).map(Vec::as_slice),
+            )?;
             // the globals are held: no column of the block rows
             for gi in globals.clone() {
                 let c = pos(gi)?;
