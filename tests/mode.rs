@@ -1794,18 +1794,22 @@ mod jvp_controls {
 
     /// The controls of `mode_jvp_is_the_matrix_times_v`: the product with its Taylor steps at rate zero, and with its
     /// preparation without the rate, against the matrix at 0.3. Each must exceed the bar on the wave, whose right
-    /// endpoint map and steps both carry the rate.
+    /// endpoint map and steps both carry the rate: 1e-28 in double-double and 1e-58 in quad-double.
     #[test]
     fn mode_jvp_controls_differ() {
-        use multishoot::Double;
+        use multishoot::{Double, Quad};
         for (name, c) in [
             ("rate not in the steps", Control::RateNotInSteps),
             ("rate not prepared", Control::RateNotPrepared),
         ] {
             let (mut sh, z) = wave_problem(None);
             let g = jvp_gap::<_, Double, WB>(&mut sh, &z, 0.3, |s| s.set_control(c));
-            println!("control, {name}: relative gap {g:.2e}");
+            let (mut sh, z) = wave_problem(None);
+            let zq = multisolver::prec::widen(&z, 4);
+            let gq = jvp_gap::<_, Quad, WB>(&mut sh, &zq, 0.3, |s| s.set_control(c));
+            println!("control, {name}: relative gap {g:.2e}, quad-double {gq:.2e}");
             assert!(g > 1e-28, "{name}: control did not fire");
+            assert!(gq > 1e-58, "{name}: quad-double control did not fire");
         }
     }
 }
