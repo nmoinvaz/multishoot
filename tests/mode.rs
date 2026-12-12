@@ -1818,7 +1818,58 @@ mod jvp_controls {
 // the mode matrix's staircase factors (`mode_staircase`)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// (|M x - b| / (|M| |x| + |b|) in max norms, max |x's globals|) for x the solve of (b, 0) with the staircase factors
+/// whether every word of the solve's globals is zero (NaN is not)
+fn globals_zero(g: &[DD]) -> bool {
+    g.iter().all(|v| v.hi == 0.0 && v.lo == 0.0)
+}
+
+/// The FNV-1a hash of both words of every entry of the staircase solve of (b, 0) at the rate, on the planted problem
+/// projected and scaled at z* perturbed by 1e-2, b_i = ((37 i + 11) mod 101) / 101 - 1/2: a right side with no libm
+/// call, since sin and its kin round differently on each platform's libm
+fn stair_hash(lr: f64) -> u64 {
+    let (sh, z) = planted_real(2, project_and_scale);
+    let n = sh.off_global();
+    let lu = sh.mode_staircase(&parts(&z), DD::from_f64(lr), true).unwrap();
+    let mut x: Vec<DD> = (0..sh.len())
+        .map(|i| {
+            DD::from_f64(if i < n {
+                ((37 * i + 11) % 101) as f64 / 101.0 - 0.5
+            } else {
+                0.0
+            })
+        })
+        .collect();
+    lu.solve(&mut x);
+    let mut h = Fnv::new();
+    x.iter().for_each(|d| {
+        h.f64(d.hi);
+        h.f64(d.lo)
+    });
+    h.0
+}
+
+/// the reference hash of `stair_hash(0.3)`, recorded on aarch64 (NEON) macOS
+const STAIR_REFERENCE: u64 = 0x16de0c22c345deb3;
+
+/// The staircase solve's bytes. Pass: its hash equals the reference on every SIMD backend of the CI matrix. The
+/// control: one ulp of the rate must change it.
+#[test]
+fn mode_staircase_bytes_match_reference() {
+    let h = stair_hash(0.3);
+    println!("mode_staircase solve hash {h:#018x}");
+    assert_eq!(
+        h, STAIR_REFERENCE,
+        "the staircase solve's bytes differ from the reference"
+    );
+    assert_ne!(
+        stair_hash(f64::from_bits(0.3f64.to_bits() + 1)),
+        h,
+        "control did not fire"
+    );
+}
+
+/// (|M x - b| / (|M| |x| + |b|) in max norms, 0 when every word of x's globals is zero and NaN otherwise) for x the
+/// solve of (b, 0) with the staircase factors
 /// at the rate lr_f: M the dense real-rate mode matrix at lr (`mode_matrix_real` at `Double`), b `jvp_direction`'s
 /// first n entries
 fn stair_back(sh: &Shooting<Planted<PB>, PB>, z: &[Vec<f64>], lr: f64, lr_f: f64) -> (f64, f64) {
@@ -1833,7 +1884,7 @@ fn stair_back(sh: &Shooting<Planted<PB>, PB>, z: &[Vec<f64>], lr: f64, lr_f: f64
     let b: Vec<DD> = v[0][..n].iter().map(|&x| DD::from_f64(x)).collect();
     let mut x: Vec<DD> = (0..sh.len()).map(|i| if i < n { b[i] } else { DD::ZERO }).collect();
     lu.solve(&mut x);
-    let glob = x[n..].iter().map(|g| g.hi.abs()).fold(0.0, f64::max);
+    let glob = if globals_zero(&x[n..]) { 0.0 } else { f64::NAN };
     let e = |j: usize, i: usize| DD {
         hi: c[0][j * ld + i],
         lo: c[1][j * ld + i],
@@ -1850,8 +1901,9 @@ fn stair_back(sh: &Shooting<Planted<PB>, PB>, z: &[Vec<f64>], lr: f64, lr_f: f64
 
 /// The mode matrix's staircase factors solve the dense real-rate mode matrix's system, on the planted problem, on it
 /// projected and scaled, and with its last two segments run inward (match node 2), at every real rate. Pass: backward
-/// error at most 1e-13 (an f64 LU's, about n eps) and the globals of the solve exactly zero. The control: the factors
-/// at the rate + 1e-3 against the matrix at the rate must leave a backward error above 1e-8.
+/// error at most 1e-13 (an f64 LU's, about n eps) and every word of the solve's globals zero. The controls: the
+/// factors at the rate + 1e-3 against the matrix at the rate must leave a backward error above 1e-8, and the globals'
+/// check must reject a nonzero low word and a NaN.
 #[test]
 fn mode_staircase_solves_the_mode_matrix() {
     let inward = |sh: &mut Shooting<Planted<PB>, PB>| sh.match_node = 2;
@@ -1871,7 +1923,9 @@ fn mode_staircase_solves_the_mode_matrix() {
         }
     }
     let (sh, z) = planted_real(2, project_and_scale);
-    let (back, _) = stair_back(&sh, &z, 0.3, 0.3 + 1e-3);
+    let (back, glob) = stair_back(&sh, &z, 0.3, 0.3 + 1e-3);
     println!("control, factors at 0.3 + 1e-3: backward error {back:.2e}");
-    assert!(back > 1e-8, "control did not fire: {back:e}");
+    assert!(back > 1e-8 && glob == 0.0, "control did not fire: {back:e}");
+    // the globals' check rejects a nonzero low word and a NaN
+    assert!(!globals_zero(&[DD { hi: 0.0, lo: 1e-300 }]) && !globals_zero(&[DD { hi: f64::NAN, lo: 0.0 }]));
 }
