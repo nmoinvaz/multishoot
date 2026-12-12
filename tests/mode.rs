@@ -1701,3 +1701,111 @@ mod complex_controls {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the product M(rate) v without the matrix (`mode_jvp`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// a fixed direction for the product checks: sin(1.3 i + 0.7) on the unknowns before the globals, zero on the globals
+/// (in their place a value the product must not read), in `parts_n` part arrays
+fn jvp_direction(len: usize, n: usize, parts_n: usize) -> Vec<Vec<f64>> {
+    let mut v: Vec<Vec<f64>> = (0..parts_n).map(|_| vec![0.0; len]).collect();
+    for (i, x) in v[0].iter_mut().enumerate() {
+        *x = if i < n { (1.3 * i as f64 + 0.7).sin() } else { 1e3 };
+    }
+    v
+}
+
+/// max |mode_jvp - M v| / max |M v| in P at the real rate lr, M the real-rate mode matrix in P and M v its product
+/// formed in P; `control` applied to the shooting before the product only (after the matrix)
+fn jvp_gap<E: Equations<B>, P: multishoot::Precision<multishoot::Native>, const B: usize>(
+    sh: &mut Shooting<E, B>,
+    z: &[Vec<f64>],
+    lr: f64,
+    control: impl Fn(&mut Shooting<E, B>),
+) -> f64 {
+    let n = sh.off_global();
+    let (c, ld) = sh.mode_matrix_real::<P>(&parts(z), DD::from_f64(lr), true).unwrap();
+    let v = jvp_direction(sh.len(), n, P::PARTS);
+    let at = |k: usize| P::new(&c.iter().map(|q| q[k]).collect::<Vec<_>>());
+    let want: Vec<P::Scalar> = (0..n)
+        .map(|i| {
+            (0..n).fold(P::ZERO, |acc, j| {
+                acc + at(j * ld + i) * P::from_dd(DD::from_f64(v[0][j]))
+            })
+        })
+        .collect();
+    control(sh);
+    let got = sh.mode_jvp::<P>(&parts(z), &parts(&v), DD::from_f64(lr), true).unwrap();
+    assert_eq!(got.len(), n);
+    let d: Vec<P::Scalar> = got.iter().zip(&want).map(|(&a, &b)| a - b).collect();
+    multisolver::prec::max_abs::<P>(&d) / multisolver::prec::max_abs::<P>(&want)
+}
+
+/// The product without the matrix against the matrix's product, on the planted problem (plain, and with projected and
+/// scaled rows) and on the wave, at the rates `REAL_RATES`, in double- and quad-double. Pass: relative gap at most
+/// 1e-28 (double-double) and 1e-58 (quad-double), the rounding of n products' sums in each.
+#[test]
+fn mode_jvp_is_the_matrix_times_v() {
+    use multishoot::{Double, Quad};
+    for lr in REAL_RATES {
+        let (mut sh, z) = planted_real(2, |_| {});
+        let g = jvp_gap::<_, Double, PB>(&mut sh, &z, lr, |_| {});
+        let (mut sh, z) = planted_real(2, project_and_scale);
+        let gp = jvp_gap::<_, Double, PB>(&mut sh, &z, lr, |_| {});
+        let (mut sh, z) = wave_problem(None);
+        let gw = jvp_gap::<_, Double, WB>(&mut sh, &z, lr, |_| {});
+        let (mut sh, z) = planted_real(4, |_| {});
+        let gq = jvp_gap::<_, Quad, PB>(&mut sh, &z, lr, |_| {});
+        println!("rate {lr}: planted {g:.2e}, projected and scaled {gp:.2e}, wave {gw:.2e}, quad-double {gq:.2e}");
+        assert!(g <= 1e-28 && gp <= 1e-28 && gw <= 1e-28, "rate {lr}");
+        assert!(gq <= 1e-58, "rate {lr}: quad-double {gq:e}");
+    }
+}
+
+/// At rate zero the product is the block rows of J v with v's globals zero. Pass: relative gap at most 1e-28. The
+/// control: J v with v's globals kept (the product does not read them) must exceed it.
+#[test]
+fn mode_jvp_at_rate_zero_is_jvp() {
+    use multishoot::Double;
+    let (sh, z) = planted_real(2, project_and_scale);
+    let n = sh.off_global();
+    let v = jvp_direction(sh.len(), n, 2);
+    let got = sh.mode_jvp::<Double>(&parts(&z), &parts(&v), DD::ZERO, true).unwrap();
+    let gap = |w: &[Vec<f64>]| {
+        let (jv, _) = sh.jvp::<Double>(&parts(&z), &parts(w), true).unwrap();
+        let d: Vec<DD> = got.iter().zip(&jv).map(|(&a, &b)| a - b).collect();
+        multisolver::prec::max_abs::<Double>(&d) / multisolver::prec::max_abs::<Double>(&jv[..n])
+    };
+    let mut v0 = v.clone();
+    for p in v0.iter_mut() {
+        p[n..].iter_mut().for_each(|x| *x = 0.0);
+    }
+    let (g, gc) = (gap(&v0), gap(&v));
+    println!("rate zero: product against J v, relative gap {g:.2e}; control, v's globals kept: {gc:.2e}");
+    assert!(g <= 1e-28, "{g:e}");
+    assert!(gc > 1e-28, "control did not fire");
+}
+
+#[cfg(feature = "mutate")]
+mod jvp_controls {
+    use super::*;
+    use multishoot::control::Control;
+
+    /// The controls of `mode_jvp_is_the_matrix_times_v`: the product with its Taylor steps at rate zero, and with its
+    /// preparation without the rate, against the matrix at 0.3. Each must exceed the bar on the wave, whose right
+    /// endpoint map and steps both carry the rate.
+    #[test]
+    fn mode_jvp_controls_differ() {
+        use multishoot::Double;
+        for (name, c) in [
+            ("rate not in the steps", Control::RateNotInSteps),
+            ("rate not prepared", Control::RateNotPrepared),
+        ] {
+            let (mut sh, z) = wave_problem(None);
+            let g = jvp_gap::<_, Double, WB>(&mut sh, &z, 0.3, |s| s.set_control(c));
+            println!("control, {name}: relative gap {g:.2e}");
+            assert!(g > 1e-28, "{name}: control did not fire");
+        }
+    }
+}
