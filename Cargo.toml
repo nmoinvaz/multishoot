@@ -19,15 +19,15 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/lean", "/scripts"]
 # 7.0.0: Octo's LU is ODMixedLu, a quad-double LU refined in octo-double; 7.0.2: its refinement skips the Jacobian's
 # zero 8-row blocks, which brings an octo-double solve from 3.6 to 5.1 times ODLu's to 1.2 to 1.3 times; 7.1.0: the
 # public dd::pow2i and dd::ilog2 that bits re-exports; 7.3.0: StaircaseLu::factor_params, the staircase LU with several
-# parameters
-multidouble = "7.3.0"
+# parameters; 8.0.0: a quad-double's parts as an array (QD::new)
+multidouble = "8.0.0"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count; 0.3.3: NewtonReport's
 # non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2; 0.4.2: no call of the platform's
 # libm, and the weak subspace's Ritz eigensystem from multidouble's eigh; 0.5.0: Armijo's rule, the caller's merit and
 # step observer in the damped loops, and a step retried with new factors counted once against max_iter; 0.5.2: Neg on
 # Cx, which sonic's SeriesNum takes; 0.6.0: the trial's own correction rule (Damping::Own), the ladder's caller factors
-# and observer, and series_given
-multisolver = "0.6.0"
+# and observer, and series_given; 0.7.0: on multidouble 8.0.0
+multisolver = "0.7.0"
 rayon = "1.10"
 
 [features]

@@ -533,8 +533,8 @@ mod tests {
     /// double-double): (y - ulp_below / 2)^k <= a < (y + ulp_above / 2)^k
     fn correctly_rounded(y: f64, a: f64, k: u32) -> bool {
         let (up, dn) = (y.next_up(), y.next_down());
-        let hi = QD::new(y, 0.5 * (up - y), 0.0, 0.0);
-        let lo = QD::new(y, -0.5 * (y - dn), 0.0, 0.0);
+        let hi = QD::new([y, 0.5 * (up - y), 0.0, 0.0]);
+        let lo = QD::new([y, -0.5 * (y - dn), 0.0, 0.0]);
         let aq = QD::from_dd(DD::from_f64(a));
         (powi_qd(lo, k) - aq).to_dd().hi <= 0.0 && (powi_qd(hi, k) - aq).to_dd().hi > 0.0
     }
