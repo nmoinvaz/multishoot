@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "multishoot"
-version = "7.2.0"
+version = "8.0.0"
 dependencies = [
  "multidouble",
  "multisolver",
