@@ -433,6 +433,85 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         Ok((c, ld))
     }
 
+    /// The product M(rate) v of the mode matrix at a real growth rate and v, without the matrix, in the precision P:
+    /// the n = `off_global()` rows of the block rows, as [`Shooting::jvp`] forms J v (one forward-mode pass per block,
+    /// K + 1 dual evaluations in all against one per unknown for the matrix) with the rate's Taylor steps and
+    /// preparation as in [`Shooting::mode_matrix_real`] and the globals held at z (their entries of v are not read).
+    /// z and v are PARTS part arrays of length `len()`. The targets' -v, the projected rows and `row_scale` act as on
+    /// J v. It equals `mode_matrix_real::<P>` at the same rate times v to P's rounding; at rate zero it is the block
+    /// rows of `jvp::<P>` with v's globals zero. It needs as many block rows as unknowns before the globals.
+    pub fn mode_jvp<P: Precision<Native>>(
+        &self,
+        z: &[&[f64]],
+        v: &[&[f64]],
+        rate: DD,
+        par: bool,
+    ) -> Result<Vec<P::Scalar>, String> {
+        self.check_z::<P>(z)?;
+        self.check_z::<P>(v)?;
+        let n = self.off_global();
+        if self.row_extra() != n {
+            return Err(format!(
+                "mode_jvp: {} block rows for {n} unknowns before the globals",
+                self.row_extra()
+            ));
+        }
+        let m = Self::M;
+        let rate = self.rate_used(Rate::new(rate, DD::ZERO));
+        #[cfg(feature = "mutate")]
+        let prep = if self.control == crate::control::Control::RateNotPrepared {
+            self.prep(z)?
+        } else {
+            self.prep_rate(z, rate)?
+        };
+        #[cfg(not(feature = "mutate"))]
+        let prep = self.prep_rate(z, rate)?;
+        #[cfg(feature = "mutate")]
+        let steps = if self.control == crate::control::Control::RateNotInSteps {
+            Rate::ZERO
+        } else {
+            rate
+        };
+        #[cfg(not(feature = "mutate"))]
+        let steps = rate;
+        let g: Vec<P::U> = self
+            .globals::<P>(z)
+            .into_iter()
+            .map(|x| P::dual(P::splat(x), P::splat(P::ZERO)))
+            .collect();
+        let one = |b: usize| -> State<P::U, B> {
+            let inp: Vec<Fl<P::U, B>> = self
+                .block_inputs(b)
+                .iter()
+                .map(|&o| P::field_dual(&self.load::<P>(z, o), &self.load::<P>(v, o)))
+                .collect();
+            self.block_state_at::<P::U>(b, &inp, &g, &prep, steps)
+        };
+        let nb = self.k() + 1;
+        // the blocks are few (K + 1) and unequal; with par, each runs on its own task
+        let states: Vec<State<P::U, B>> = if par {
+            (0..nb).into_par_iter().map(one).collect()
+        } else {
+            (0..nb).map(one).collect()
+        };
+        let mut mv = vec![P::ZERO; self.rows()];
+        for (b, s) in states.iter().enumerate() {
+            let t = self.block_target(b);
+            let r0 = self.row_block(b);
+            for q in 0..E::NF {
+                let d = P::field_coef(&s[q], 1) - self.load::<P>(v, t + q * m);
+                for i in 0..m {
+                    mv[r0 + q * m + i] = P::field_get(&d, i);
+                }
+            }
+        }
+        // projected rows: Pi on the rows, Pi' on the pinned unknowns' direction, as on J v
+        self.project_residual::<P>(&mut mv, |p| (0..m).map(|j| self.scalar::<P>(v, p.pin + j)).collect());
+        self.scale_rows::<P>(&mut mv)?;
+        mv.truncate(n);
+        Ok(mv)
+    }
+
     /// The mode matrix at a complex growth rate in the precision P: (re, im, ld), the real and imaginary parts each
     /// as PARTS column-major part arrays, n x n with n = `off_global()` and ld = `ld_for(n)`, part q of entry (i, j)
     /// at `re[q][j ld + i]` and `im[q][j ld + i]`; row i is residual row i and column j unknown j, as in
