@@ -16,6 +16,7 @@
 use crate::equations::Equations;
 use crate::jacobian::{map_items, Seed};
 use crate::lane::{Dtn, Lane, DV};
+use crate::mode::Rate;
 use crate::shooting::Shooting;
 use multidouble::dd::DD;
 use multidouble::field::Fl;
@@ -500,6 +501,137 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                     for &(i, wt) in &row.terms {
                         w[pos(i)? * ld + r0 - ng + j] += wt.hi * s;
                     }
+                }
+            }
+            Ok(())
+        };
+        let irows0: Vec<usize> = (self.row_extra()..self.row_extra() + ng).collect();
+        let iparams: Vec<usize> = (og..og + ng).collect();
+        StaircaseLu::factor_params(l, gs, &rblocks, &irows0, &iparams, fill, par, self.staircase_control())
+    }
+
+    /// The mode matrix at a real rate in the staircase storage of `jacobian_staircase`, never forming the dense
+    /// matrix. Each block's columns are `mode_matrix_real`'s at `Double` (the same evaluations at the rate), rounded to
+    /// f64, with the targets' -1, the projected rows and `row_scale` as in the Jacobian's blocks. The globals are held:
+    /// their columns are zero and the extra rows are replaced by one unit row per global, so with a right side whose
+    /// last NG entries are zero the solve's first off_global() entries solve the mode matrix's system and its globals
+    /// are zero. Its f64 entries make it the factors of an iteration (inverse iteration on the rate), not an exact
+    /// solve. It needs the layout `jacobian_staircase` needs, with as many block rows as unknowns before the globals.
+    pub fn mode_staircase(&self, z: &[&[f64]], rate: DD, par: bool) -> Result<StaircaseLu, String> {
+        self.check_z::<Double>(z)?;
+        let ng = E::NG;
+        if !self.is_square() || ng == 0 || self.extra.len() != ng {
+            return Err(format!(
+                "mode_staircase: a square system with as many extra rows as globals, not {} globals and {} rows",
+                ng,
+                self.extra.len()
+            ));
+        }
+        let (l, m, og) = (self.len(), Self::M, self.off_global());
+        if self.row_extra() != og {
+            return Err(format!(
+                "mode_staircase: {} block rows for {og} unknowns before the globals",
+                self.row_extra()
+            ));
+        }
+        if !self.row_scale.is_empty() && self.row_scale.len() != l {
+            return Err(format!("row_scale has {} factors for {l} rows", self.row_scale.len()));
+        }
+        let scale = |r: usize| {
+            if self.row_scale.is_empty() {
+                1.0
+            } else {
+                self.row_scale[r]
+            }
+        };
+        let rate = self.rate_used(Rate::new(rate, DD::ZERO));
+        let g = self.globals::<Double>(z);
+        #[cfg(feature = "mutate")]
+        let prep = if self.control == crate::control::Control::RateNotPrepared {
+            self.prep(z)?
+        } else {
+            self.prep_rate(z, rate)?
+        };
+        #[cfg(not(feature = "mutate"))]
+        let prep = self.prep_rate(z, rate)?;
+        #[cfg(feature = "mutate")]
+        let steps = if self.control == crate::control::Control::RateNotInSteps {
+            Rate::ZERO
+        } else {
+            rate
+        };
+        #[cfg(not(feature = "mutate"))]
+        let steps = rate;
+        let tasks: Vec<(usize, Seed)> = self
+            .jac_tasks()
+            .into_iter()
+            .filter(|t| !matches!(t.1, Seed::Global(_)))
+            .collect();
+        // every block's columns before the factorization, which asks for the blocks in turn
+        let column = |t: &(usize, Seed)| self.jac_column_at::<Double>(z, &g, &prep, steps, *t);
+        let cols: Vec<Vec<DD>> = map_items(&tasks, par, column);
+        let mut by_block: Vec<Vec<usize>> = vec![Vec::new(); self.k() + 1];
+        for (i, t) in tasks.iter().enumerate() {
+            by_block[t.0].push(i);
+        }
+        let gs = self.staircase_groups();
+        let rblocks: Vec<(usize, usize)> = (0..=self.k()).map(|b| (self.row_block(b), E::NF * m)).collect();
+        let globals = og..og + ng;
+        let gc = gs.clone();
+        let fill = |b: usize, w: &mut [f64], ld: usize, r0: usize| -> Result<(), String> {
+            let (p, q) = (gc[b], gc[b + 1]);
+            let (np, nq) = (p.len_for(ng), q.len_for(ng));
+            // the column of z index zi in this step: group p, then group q; the globals are q's copies
+            let pos = |zi: usize| -> Result<usize, String> {
+                if globals.contains(&zi) {
+                    Ok(np + zi - og)
+                } else if zi >= p.zoff && zi < p.zoff + p.zlen {
+                    Ok(np - p.zlen + zi - p.zoff)
+                } else if zi >= q.zoff && zi < q.zoff + q.zlen {
+                    Ok(np + nq - q.zlen + zi - q.zoff)
+                } else {
+                    Err(format!(
+                        "mode_staircase: block {b}'s unknown {zi} outside its two groups"
+                    ))
+                }
+            };
+            let rb = self.row_block(b);
+            for &i in &by_block[b] {
+                let (seed, col) = (tasks[i].1, &cols[i]);
+                for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+                    if self.dropped(cj) {
+                        continue;
+                    }
+                    let c = pos(cj)?;
+                    for r in Self::task_rows(seed, jj) {
+                        w[c * ld + r0 + r] = col[r].hi;
+                    }
+                }
+            }
+            let t = self.block_target(b);
+            for r in 0..E::NF * m {
+                w[pos(t + r)? * ld + r0 + r] -= 1.0;
+            }
+            self.project_f64_block(b, w, ld, r0, np + nq, |zi| pos(zi).ok(), |_| None)?;
+            // the globals are held: no column of the block rows
+            for gi in globals.clone() {
+                let c = pos(gi)?;
+                for r in 0..E::NF * m {
+                    w[c * ld + r0 + r] = 0.0;
+                }
+            }
+            for r in 0..E::NF * m {
+                let s = scale(rb + r);
+                if s != 1.0 {
+                    for c in 0..np + nq {
+                        w[c * ld + r0 + r] *= s;
+                    }
+                }
+            }
+            if b == 0 {
+                // the extra rows' places hold one unit row per global
+                for j in 0..ng {
+                    w[pos(og + j)? * ld + r0 - ng + j] = 1.0;
                 }
             }
             Ok(())

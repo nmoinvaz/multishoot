@@ -1813,3 +1813,65 @@ mod jvp_controls {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the mode matrix's staircase factors (`mode_staircase`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// (|M x - b| / (|M| |x| + |b|) in max norms, max |x's globals|) for x the solve of (b, 0) with the staircase factors
+/// at the rate lr_f: M the dense real-rate mode matrix at lr (`mode_matrix_real` at `Double`), b `jvp_direction`'s
+/// first n entries
+fn stair_back(sh: &Shooting<Planted<PB>, PB>, z: &[Vec<f64>], lr: f64, lr_f: f64) -> (f64, f64) {
+    use multishoot::Double;
+    use multisolver::prec::max_abs;
+    let n = sh.off_global();
+    let (c, ld) = sh
+        .mode_matrix_real::<Double>(&parts(z), DD::from_f64(lr), true)
+        .unwrap();
+    let lu = sh.mode_staircase(&parts(z), DD::from_f64(lr_f), true).unwrap();
+    let v = jvp_direction(sh.len(), n, 1);
+    let b: Vec<DD> = v[0][..n].iter().map(|&x| DD::from_f64(x)).collect();
+    let mut x: Vec<DD> = (0..sh.len()).map(|i| if i < n { b[i] } else { DD::ZERO }).collect();
+    lu.solve(&mut x);
+    let glob = x[n..].iter().map(|g| g.hi.abs()).fold(0.0, f64::max);
+    let e = |j: usize, i: usize| DD {
+        hi: c[0][j * ld + i],
+        lo: c[1][j * ld + i],
+    };
+    let r: Vec<DD> = (0..n)
+        .map(|i| (0..n).fold(DD::ZERO, |a, j| a + e(j, i) * x[j]) - b[i])
+        .collect();
+    let mn = (0..n)
+        .map(|i| (0..n).map(|j| c[0][j * ld + i].abs()).sum::<f64>())
+        .fold(0.0, f64::max);
+    let back = max_abs::<Double>(&r) / (mn * max_abs::<Double>(&x[..n]) + max_abs::<Double>(&b));
+    (back, glob)
+}
+
+/// The mode matrix's staircase factors solve the dense real-rate mode matrix's system, on the planted problem, on it
+/// projected and scaled, and with its last two segments run inward (match node 2), at every real rate. Pass: backward
+/// error at most 1e-13 (an f64 LU's, about n eps) and the globals of the solve exactly zero. The control: the factors
+/// at the rate + 1e-3 against the matrix at the rate must leave a backward error above 1e-8.
+#[test]
+fn mode_staircase_solves_the_mode_matrix() {
+    let inward = |sh: &mut Shooting<Planted<PB>, PB>| sh.match_node = 2;
+    for lr in REAL_RATES {
+        for (name, set) in [
+            (
+                "planted",
+                (|_: &mut Shooting<Planted<PB>, PB>| {}) as fn(&mut Shooting<Planted<PB>, PB>),
+            ),
+            ("projected and scaled", project_and_scale),
+            ("inward", inward),
+        ] {
+            let (sh, z) = planted_real(2, set);
+            let (back, glob) = stair_back(&sh, &z, lr, lr);
+            println!("rate {lr}, {name}: backward error {back:.2e}, globals {glob:e}");
+            assert!(back <= 1e-13 && glob == 0.0, "rate {lr}, {name}: {back:e} {glob:e}");
+        }
+    }
+    let (sh, z) = planted_real(2, project_and_scale);
+    let (back, _) = stair_back(&sh, &z, 0.3, 0.3 + 1e-3);
+    println!("control, factors at 0.3 + 1e-3: backward error {back:.2e}");
+    assert!(back > 1e-8, "control did not fire: {back:e}");
+}
