@@ -188,7 +188,7 @@ impl ModeMatrix {
 
 impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// the rate the engine hands the equations: the given one, its real part under `Control::RateReal`
-    fn rate_used(&self, rate: Rate) -> Rate {
+    pub(crate) fn rate_used(&self, rate: Rate) -> Rate {
         #[cfg(feature = "mutate")]
         if self.control == crate::control::Control::RateReal {
             return Rate::new(rate.re, DD::ZERO);
