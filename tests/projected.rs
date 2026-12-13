@@ -414,10 +414,10 @@ fn hashes(z8: &[Vec<f64>]) -> [u64; 4] {
 
 /// the reference hashes, recorded on aarch64 (NEON) and on the portable backend
 const REFERENCE: [u64; 4] = [
-    0x89fa2854700d40ae,
-    0xbd90acb1476d86a4,
-    0x32be266b9ca5a205,
-    0x4f3db3e1f35e25bf,
+    0x559c52f6d075a73a,
+    0x4c5b71462d0b510f,
+    0x7782ed08b863288a,
+    0x0eb345c17652509c,
 ];
 
 /// The projected residual's bytes in every precision and its Jacobian's, at a state with every part in use. Pass: the

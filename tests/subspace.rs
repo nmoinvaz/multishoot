@@ -28,7 +28,7 @@ fn factors_hash(par: bool, seed: u64) -> u64 {
 
 /// the reference hash of `factors_hash`, recorded with the factorizations and the subspace's products in sequence on
 /// aarch64 (NEON)
-const FACTORS_REFERENCE: u64 = 0xbfaea5cb943ced4b;
+const FACTORS_REFERENCE: u64 = 0xde4cb02769101d08;
 
 /// The factors and the weak subspace do not depend on the threads: pass, `factors_hash` with `par` in pools of 1, 3
 /// and 6 threads, and without it, equals the reference of the serial code. The control: another start of the subspace

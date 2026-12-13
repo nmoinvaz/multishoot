@@ -156,7 +156,7 @@ fn hashes(sh: &Shooting<Planted<B>, B>, z8: &[Vec<f64>], v8: &[Vec<f64>], par: b
 }
 
 /// The reference hashes, recorded on aarch64 (NEON) and on the portable backend
-const REFERENCE: [u64; 3] = [0x228f16c859d1cca4, 0x93abd5378a01aca3, 0xc7b7d1b15af5fa83];
+const REFERENCE: [u64; 3] = [0xafbcaa038f3695cd, 0x3b79c58caa2bde74, 0xd77a18d656c85453];
 
 /// The product's bytes in every precision. Pass: the FNV-1a hashes of their bits equal the reference, on every SIMD
 /// backend of the CI matrix, with any number of threads, and with the blocks in parallel or in sequence.

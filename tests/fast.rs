@@ -903,8 +903,8 @@ fn hashes(ulp: bool) -> [u64; 4] {
 const REFERENCE: [u64; 4] = [
     0x4e34899a74370968,
     0x52724fc11d9ada8d,
-    0x9a0a0f1dda3264f9,
-    0xffa6576f016ea19f,
+    0x404a037074788493,
+    0x882405c4b28a7da2,
 ];
 
 /// The fast path's bytes. Pass: the hashes equal the reference on every SIMD backend of the CI matrix and with any

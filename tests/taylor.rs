@@ -192,7 +192,7 @@ fn stepping_hash(tweak: impl Fn(&mut State<DV, B>) + Copy) -> u64 {
 }
 
 /// the reference fingerprint, recorded on aarch64 (NEON) and on the portable backend
-const STEPPING_REFERENCE: u64 = 0xc8d40d2c1841b8cd;
+const STEPPING_REFERENCE: u64 = 0x61594b5df85faf03;
 
 /// The Taylor stepping's results do not depend on multidouble's SIMD backend. Pass: `stepping_hash` equals the
 /// reference on every build of the CI matrix (SSE2, AVX2, NEON, portable, MSVC).

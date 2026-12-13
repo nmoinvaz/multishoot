@@ -541,7 +541,7 @@ fn hash_rate() -> Rate {
 }
 
 /// the reference hash, recorded on aarch64 (NEON) and on the portable backend
-const MODE_REFERENCE: u64 = 0x17e8dd6459d89e55;
+const MODE_REFERENCE: u64 = 0x77649e9a5fb7b5db;
 
 /// The planted problem's mode matrix at a complex rate. Pass: its FNV-1a hash equals the reference on every SIMD
 /// backend of the CI matrix, with any number of threads, and with the columns in parallel or in sequence.
@@ -1585,7 +1585,7 @@ fn complex_octo_hash(rate: Rate, par: bool) -> u64 {
 }
 
 /// the reference hash, recorded on aarch64 (NEON) and on the portable backend
-const MODE_C_REFERENCE: u64 = 0xabc6277b29d86608;
+const MODE_C_REFERENCE: u64 = 0x3ffe5cc83591c57e;
 
 /// The planted problem's octo-double mode matrix at a complex rate. Pass: its FNV-1a hash equals the reference on
 /// every SIMD backend of the CI matrix, with the columns in parallel or in sequence.

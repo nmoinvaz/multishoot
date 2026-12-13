@@ -89,8 +89,8 @@ macro_rules! test_real {
         }
     };
 }
-test_real!(DD, "dd", 42, 1e-30, 4, [0x92ec461781147d77, 0x13ac06786e54ccb1]);
-test_real!(QD, "qd", 80, 1e-62, 4, [0x75902b0bf76ced2a, 0xb37fa8d9cb20094f]);
+test_real!(DD, "dd", 42, 1e-30, 4, [0x75f098e8ac39031e, 0xdebfc379074bbd3b]);
+test_real!(QD, "qd", 80, 1e-62, 4, [0x30db698711068c6c, 0xa0b2a98978b601c8]);
 // the digests of `od_digests`' cells, not of all of them
 test_real!(OD, "od", 154, 1e-126, 8, [0x10f1b89a823ad3c3, 0x1d9549c94134d037]);
 

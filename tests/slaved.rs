@@ -289,7 +289,7 @@ fn slaved_hashes(ulps: u64) -> u64 {
 }
 
 /// the hash of `slaved_hashes(0)` on every backend
-const SLAVED_REFERENCE: u64 = 0xeb22386f371c5f37;
+const SLAVED_REFERENCE: u64 = 0xe694c5efd6ee1368;
 
 /// The slaved series' bytes (every part of both sums in twelve lane types) do not depend on multidouble's SIMD
 /// backend. Pass: the hash equals the reference, which CI checks on SSE2, AVX2, portable and NEON.

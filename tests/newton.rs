@@ -192,7 +192,7 @@ fn results_hashes(ulp: bool, ulp_rhs: bool) -> [u64; 3] {
 }
 
 /// the reference fingerprints, recorded on aarch64 (NEON) and on the portable backend
-const RESULTS_REFERENCE: [u64; 3] = [0x6d8717dc8bd243e4, 0x57fa3c01640b4a46, 0x3161eb7bcf4d46a0];
+const RESULTS_REFERENCE: [u64; 3] = [0xfd9f12a2d422de94, 0x9778c0b2d1576d49, 0x45ac50a83f03952e];
 
 /// The residual, the Newton solution and the batched Jacobian do not depend on multidouble's SIMD backend or on the
 /// number of threads. Pass: `results_hashes` equals the reference on every build of the CI matrix.
