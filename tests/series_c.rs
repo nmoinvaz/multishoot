@@ -428,7 +428,7 @@ fn solution_hashes(shift: f64) -> u64 {
 }
 
 /// the hash of `solution_hashes(0.0)` on every backend
-const SOLUTION_REFERENCE: u64 = 0xe5ca771d32f8ed93;
+const SOLUTION_REFERENCE: u64 = 0xd37df9ff7e8aa869;
 
 /// The complex solutions' bytes (every part of both members in fifteen lane types) do not depend on multidouble's
 /// SIMD backend. Pass: the hash equals the reference, which CI checks on SSE2, AVX2, portable and NEON.

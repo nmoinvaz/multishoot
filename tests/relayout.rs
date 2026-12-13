@@ -164,7 +164,7 @@ fn renode_hash(ulp: bool) -> u64 {
 }
 
 /// the reference hash of `renode_hash`, recorded with the serial loop over the new nodes on aarch64 (NEON)
-const RENODE_REFERENCE: u64 = 0xce991f54ebf3bc7f;
+const RENODE_REFERENCE: u64 = 0x08ca7a0d75b06a5e;
 
 /// The moved solution does not depend on the threads that form the new nodes' states: pass, `renode_hash` in pools
 /// of 1, 2 and 5 threads equals the reference of the serial loop. The control: one ulp of unknown 37 changes it.

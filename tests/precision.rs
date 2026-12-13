@@ -151,10 +151,10 @@ fn hashes(sh: &Shooting<Planted<B>, B>, z8: &[Vec<f64>]) -> [u64; 4] {
 
 /// The reference hashes, recorded on aarch64 (NEON) and checked on every backend of the CI matrix
 const REFERENCE: [u64; 4] = [
-    0xe6e87e1b5a179335,
-    0x71f836f4c615fda7,
-    0x7c138e7f548dd0b8,
-    0xf7ca6938d92fcb76,
+    0xd26d4af7a84c0d41,
+    0xccf8a21dbea5c728,
+    0x996286cfb06a768b,
+    0x7762142cc904145f,
 ];
 
 /// The residual's bytes in every precision, and the quad-double Newton step's, at a fixed state with every part in

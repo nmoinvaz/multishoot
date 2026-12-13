@@ -267,7 +267,7 @@ fn split_hash(ulp: bool) -> u64 {
 }
 
 /// the reference hash of `split_hash`, recorded on aarch64 (NEON)
-const SPLIT_REFERENCE: u64 = 0xc02cadc514a1ed59;
+const SPLIT_REFERENCE: u64 = 0x048031b1c01184eb;
 
 /// Pass: `split_hash` equals the reference on every SIMD backend. The control: one ulp of an interior node changes it.
 #[test]
