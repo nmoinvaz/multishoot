@@ -20,6 +20,7 @@
 //! Segment b runs outward, node b-1 to node b, for b <= `match_node`, and inward, node b to node b-1, after it. The
 //! system is square when NL + NR = NF and there is one extra row per global.
 use crate::equations::{Equations, State, Work};
+use crate::jacobian::with_scratch;
 use crate::lane::{Lane, DV};
 use crate::mode::Rate;
 use crate::taylor::{
@@ -253,9 +254,24 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         if b == 0 {
             self.eq.left_state(self.nodes[0], inp, g, prep)
         } else if b < k {
-            let mut w = Work::<T, B>::new(E::NF, E::NAUX, self.kt);
-            w.rate = rate;
-            taylor_path(&self.eq, inp, &self.segs[b - 1], g, &mut w)
+            // the thread's Taylor work, made once and reused by every segment evaluation after it (a Jacobian makes
+            // thousands), zeroed unless the equations need no zeroed work (`Equations::REUSE_WORK`)
+            with_scratch(|w: &mut Option<Work<T, B>>| {
+                let w = match w {
+                    Some(w) if w.kt == self.kt && w.c.len() == E::NF && w.aux.len() >= E::NAUX => {
+                        // each evaluation starts with NAUX aux series, as a new work does: the work may come from
+                        // other equations on this thread, or keep series a recursion added past NAUX
+                        w.aux.truncate(E::NAUX);
+                        if !E::REUSE_WORK {
+                            w.clear();
+                        }
+                        w
+                    }
+                    _ => w.insert(Work::<T, B>::new(E::NF, E::NAUX, self.kt)),
+                };
+                w.rate = rate;
+                taylor_path(&self.eq, inp, &self.segs[b - 1], g, w)
+            })
         } else {
             self.eq.right_state(self.nodes[k - 1], inp, g, prep)
         }

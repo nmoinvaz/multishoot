@@ -33,6 +33,27 @@ pub fn map_items<T: Sync, R: Send>(items: &[T], par: bool, f: impl Fn(&T) -> R +
     map_items_by(items, par, 1, f)
 }
 
+thread_local! {
+    /// scratch values of any type, one of each per thread, lent out by `with_scratch`
+    static SCRATCH: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// f with this thread's scratch value of type W (`W::default()` the first time), which is kept for the thread's next
+/// call. The value is taken out while f runs, so a nested call gets a second one.
+pub fn with_scratch<W: Default + 'static, R>(f: impl FnOnce(&mut W) -> R) -> R {
+    let taken = SCRATCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let i = s.iter().position(|b| b.is::<W>())?;
+        Some(s.swap_remove(i))
+    });
+    let mut w: Box<W> = taken.map_or_else(Box::default, |b| {
+        b.downcast().expect("with_scratch: the type it was found by")
+    });
+    let r = f(&mut w);
+    SCRATCH.with(|s| s.borrow_mut().push(w));
+    r
+}
+
 /// `map_items` with runs of at most `max_len` items on one rayon task; `usize::MAX` is rayon's default split
 #[doc(hidden)]
 pub fn map_items_by<T: Sync, R: Send>(
