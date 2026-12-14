@@ -30,6 +30,13 @@ pub struct Work<T: Lane, const B: usize> {
 }
 
 impl<T: Lane, const B: usize> Work<T, B> {
+    /// every entry of every series zero, as `new` makes them
+    pub fn clear(&mut self) {
+        for v in self.c.iter_mut().chain(self.aux.iter_mut()) {
+            v.fill(Fl::<T, B>::zero());
+        }
+    }
+
     /// work for `nf` fields, `naux` scratch series and order kt; every series has kt + 2 entries, zero
     pub fn new(nf: usize, naux: usize, kt: usize) -> Self {
         let v = || vec![Fl::<T, B>::zero(); kt + 2];
@@ -72,6 +79,12 @@ pub trait Equations<const B: usize>: Sync {
     /// about N orders; without it, multisolver's `Recompute` by `residual_jet`, which costs less than a session over
     /// the defaults.
     const ORDER_BY_ORDER: bool = false;
+    /// Whether `taylor_coeffs` writes every entry of its work (`Work::c` past order 0, `Work::aux`) before it reads
+    /// it, so that a work left by an earlier step or evaluation gives the bits of a new one. A segment's evaluation
+    /// then reuses its thread's work as it is; without it, the engine zeroes the work before each evaluation
+    /// (`Shooting::block_state_at`). The steps of one path have always shared one work, so the recursion already
+    /// meets a used work at every step after the first, and any scratch series it added to `aux`.
+    const REUSE_WORK: bool = false;
 
     /// What the endpoint maps need once per evaluation (of the residual, the Jacobian or the jet) rather than once
     /// per block or column: a series' coefficient table, the factors of a periodic solve. `()` when nothing. A
