@@ -230,7 +230,20 @@ pub fn taylor_path<E: Equations<B>, T: Lane, const B: usize>(
 ) -> State<T, B> {
     let mut s = s0.to_vec();
     for i in 0..xs.len().saturating_sub(1) {
-        s = taylor_step(eq, &s, xs[i], xs[i + 1], g, w);
+        if s.len() == w.c.len() {
+            // the step's state written over the last one, as `taylor_step` forms it
+            for (f, sf) in s.iter().enumerate().take(E::NF) {
+                w.c[f][0] = *sf;
+            }
+            eq.taylor_coeffs(xs[i], g, w);
+            let h = DD::from_f64(xs[i + 1]) - DD::from_f64(xs[i]);
+            let kt = w.kt;
+            for (sf, cf) in s.iter_mut().zip(&w.c) {
+                *sf = horner(&cf[..=kt], h);
+            }
+        } else {
+            s = taylor_step(eq, &s, xs[i], xs[i + 1], g, w);
+        }
     }
     s
 }
