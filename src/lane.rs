@@ -31,12 +31,6 @@ impl<T: MatLane<S = Native>> Lane for T {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LaneConst(pub [f64; 8]);
 
-/// 2^e, exactly, for e in the normal range
-fn pow2(e: i64) -> f64 {
-    assert!((-1022..=1023).contains(&e), "pow2: 2^{e} is not a normal f64");
-    f64::from_bits(((e + 1023) as u64) << 52)
-}
-
 impl LaneConst {
     /// the octo-double v
     pub fn new(v: OD) -> Self {
@@ -57,34 +51,7 @@ impl LaneConst {
     /// r_(i-1)), each part rounded once from the exact remainder N / (k 2^E) in integers. A prefix of P parts is
     /// then 1/k rounded to P parts, the nearest double-double for P = 2.
     pub fn recip(k: u64) -> Self {
-        assert!((1..1u64 << 60).contains(&k), "LaneConst::recip: k = {k}");
-        let d = k as u128;
-        let kb = 128 - d.leading_zeros() as i64;
-        let mut out = [0.0; 8];
-        let (mut n, mut neg, mut e) = (1u128, false, 0i64);
-        for r in out.iter_mut() {
-            if n == 0 {
-                break;
-            }
-            // n 2^s / k in [2^52, 2^53): n <= k, so s >= 52 and n 2^s < 2^(kb + 53)
-            let mut s = 52 - ((128 - n.leading_zeros() as i64) - kb);
-            let mut a = n << s;
-            if a / d < 1 << 52 {
-                s += 1;
-                a <<= 1;
-            }
-            let q0 = a / d;
-            let rem = a - q0 * d;
-            let q = q0 + (2 * rem > d || (2 * rem == d && q0 & 1 == 1)) as u128;
-            let m = q as f64 * pow2(-(e + s));
-            *r = if neg { -m } else { m };
-            // the remainder (a - q k) / (k 2^(e + s)), of either sign
-            let rr = a as i128 - (q * d) as i128;
-            neg ^= rr < 0;
-            n = rr.unsigned_abs();
-            e += s;
-        }
-        LaneConst(out)
+        LaneConst(multidouble::recip::recip_parts(k))
     }
 
     /// the constant in octo-double
