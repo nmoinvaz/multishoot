@@ -555,8 +555,14 @@ impl<T: Real> Plane<T> {
                                 continue;
                             }
                             let top = m.min(en.n - 1);
-                            for j in 0..=top {
-                                s = s + en.c[j] * co[(c * n + en.j) * w + m - j];
+                            let last = (c * n + en.j) * w + m;
+                            if top == 0 {
+                                s = s + en.c[0] * co[last];
+                                continue;
+                            }
+                            let terms = &co[last - top..=last];
+                            for (&a, &b) in en.c[..=top].iter().zip(terms.iter().rev()) {
+                                s = s + a * b;
                             }
                         }
                         co[(c * n + i) * w + m + 1] = s * inv[m + 1];
