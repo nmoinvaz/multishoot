@@ -239,7 +239,8 @@ fn shift<T: Scalar>(poly: &[T], x0: f64, out: &mut [T], empty_returns: bool) {
         out[..poly.len()].copy_from_slice(poly);
         return;
     }
-    let mut pw = vec![T::one()];
+    let mut pw = Vec::with_capacity(deg + 1);
+    pw.push(T::one());
     for i in 1..=deg {
         pw.push(pw[i - 1] * T::from_f64(x0));
     }
