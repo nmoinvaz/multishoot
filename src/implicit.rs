@@ -463,8 +463,14 @@ impl<T: Scalar> Recursion<T> {
         let mut r = T::zero();
         for g in 0..self.pat.len() {
             let src: &[T] = if self.pat[g].2 > 0 { &self.q[g] } else { self.base_of(g) };
-            for j in 0..self.nex[g].min(k + 1) {
-                r = r + src[k - j] * self.ex[g][j];
+            let n = self.nex[g].min(k + 1);
+            if n == 1 {
+                r = r + src[k] * self.ex[g][0];
+            } else if n > 1 {
+                let terms = &src[k + 1 - n..=k];
+                for (&x, &a) in terms.iter().rev().zip(&self.ex[g][..n]) {
+                    r = r + x * a;
+                }
             }
         }
         r
