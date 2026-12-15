@@ -41,3 +41,7 @@ mutate = ["multidouble/mutate"]
 
 [profile.release]
 opt-level = 3
+
+# Draft only. Remove these overrides when the APIs ship on crates.io.
+[patch.crates-io]
+multidouble = { git = "https://github.com/nmoinvaz/multidouble", rev = "c44023d426c2e80b591538ed8c8ff6faa809de7e" }
