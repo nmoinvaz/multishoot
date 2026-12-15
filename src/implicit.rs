@@ -489,11 +489,10 @@ impl<T: Scalar> Recursion<T> {
     }
 
     /// set `y''_k = dk` and add the part of the y'' powers and their products that holds it
-    fn fix(&mut self, k: usize, dk: T) {
+    fn fix(&mut self, k: usize, dk: T, corr: &mut [T]) {
         self.series.c[2][k] = dk;
         let y0 = self.series.c[2][0];
         // d(y''^c)_k / d y''_k = c y''_0^(c - 1)
-        let mut corr = vec![T::zero(); self.cmax + 1];
         let mut t = dk;
         corr[1] = dk;
         for (c, cc) in corr.iter_mut().enumerate().skip(2) {
@@ -591,6 +590,7 @@ impl<T: Scalar> Recursion<T> {
         let cached = inv.is_finite() || self.control == ImplicitControl::PlainReciprocal;
         #[cfg(not(feature = "mutate"))]
         let cached = inv.is_finite();
+        let mut corr = vec![T::zero(); self.cmax + 1];
         for k in 1..=kt {
             #[allow(unused_mut)]
             let mut ik = self.rk[k].mulf(l);
@@ -609,7 +609,7 @@ impl<T: Scalar> Recursion<T> {
             if self.control == ImplicitControl::SkipOrder(k) {
                 dk = T::zero();
             }
-            self.fix(k, dk);
+            self.fix(k, dk, &mut corr);
         }
         &self.series
     }
