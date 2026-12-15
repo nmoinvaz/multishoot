@@ -25,7 +25,7 @@ use crate::equations::{Equations, State, Work};
 use crate::lane::{BaseLane, Lane};
 use crate::shooting::Shooting;
 use multidouble::dd::DD;
-use multidouble::field::{horner, Fl};
+use multidouble::field::{horner_at, Fl};
 use multidouble::precision::Precision;
 use multidouble::simd::Native;
 use rayon::prelude::*;
@@ -450,11 +450,8 @@ impl<'a, E: Equations<B>, P: Precision<Native>, const N: usize, const B: usize> 
                         let h = DD::from_f64(xs[i + 1]) - DD::from_f64(xs[i]);
                         // the step's sum at coefficient j alone: a jet's Horner step multiplies and adds coefficient
                         // by coefficient, in the value lanes' arithmetic, so this is the full sum's coefficient j
-                        let mut cj = Vec::with_capacity(w.kt + 1);
                         for (f, ef) in rest[0].iter_mut().enumerate() {
-                            cj.clear();
-                            cj.extend(w.c[f][..=w.kt].iter().map(|c| P::field_coef(c, j)));
-                            P::field_set_coef(ef, j, &horner(&cj, h));
+                            horner_at(ef, &w.c[f][..=w.kt], h, j);
                         }
                     }
                     put(ends.last().map_or(inp.as_slice(), |e| e.as_slice()));
