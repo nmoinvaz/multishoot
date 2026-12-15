@@ -36,7 +36,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "multidouble"
 version = "10.2.0"
-source = "git+https://github.com/nmoinvaz/multidouble?rev=c44023d426c2e80b591538ed8c8ff6faa809de7e#c44023d426c2e80b591538ed8c8ff6faa809de7e"
+source = "git+https://github.com/nmoinvaz/multidouble?rev=be2b3725ce4b2bf0ae1ee368f83f92802c1414cb#be2b3725ce4b2bf0ae1ee368f83f92802c1414cb"
 dependencies = [
  "rayon",
 ]

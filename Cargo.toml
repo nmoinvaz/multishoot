@@ -44,4 +44,4 @@ opt-level = 3
 
 # Draft only. Remove these overrides when the APIs ship on crates.io.
 [patch.crates-io]
-multidouble = { git = "https://github.com/nmoinvaz/multidouble", rev = "c44023d426c2e80b591538ed8c8ff6faa809de7e" }
+multidouble = { git = "https://github.com/nmoinvaz/multidouble", rev = "be2b3725ce4b2bf0ae1ee368f83f92802c1414cb" }
