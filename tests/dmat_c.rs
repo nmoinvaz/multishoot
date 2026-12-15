@@ -357,3 +357,28 @@ fn dmat_c_row_sums_by_lane() {
     let od = a.d.apply(&Fl::<OV, 2>::splat(DD::ONE));
     assert!((0..16).any(|j| ov.get(j) != od.get(j)));
 }
+
+#[test]
+fn borrowed_derivative_with_optional_remainder() {
+    use multishoot::periodic::DMatRef;
+    let a = dmat_c::<2>(Parity::Odd);
+    let x = jet_field::<OJet<3>, 2, 3>();
+    let y = x.coef_od(1);
+    let d = a.d.apply(&y);
+    let full = d + a.c.apply(&y);
+    assert!((0..16).any(|i| d.get(i).x != full.get(i).x));
+    for (c, expected) in [(None, d), (Some(&a.c), full)] {
+        let view = DMatRef { d: &a.d, c };
+        let mut out = x;
+        view.apply_at(&x, 1, &mut out);
+        let lanes = Fl::<OV, 2>(std::array::from_fn(|b| view.apply_lane(b, &y)));
+        for i in 0..16 {
+            let bits = expected.get(i).x.map(f64::to_bits);
+            assert_eq!(lanes.get(i).x.map(f64::to_bits), bits);
+            assert_eq!(out.coef_od(1).get(i).x.map(f64::to_bits), bits);
+            for j in [0, 2] {
+                assert_eq!(out.coef_od(j).get(i).x, x.coef_od(j).get(i).x);
+            }
+        }
+    }
+}
