@@ -226,7 +226,8 @@ fn shift<T: Scalar>(poly: &[T], x0: f64, out: &mut [T], empty_returns: bool) {
         return;
     }
     let deg = poly.len().saturating_sub(1);
-    assert!(deg <= 56, "taylor_shift: degree {deg} > 56");
+    const MAX_DEGREE: usize = 56;
+    assert!(deg <= MAX_DEGREE, "taylor_shift: degree {deg} > {MAX_DEGREE}");
     assert!(
         out.len() >= poly.len(),
         "taylor_shift: out holds {} < {}",
@@ -245,16 +246,13 @@ fn shift<T: Scalar>(poly: &[T], x0: f64, out: &mut [T], empty_returns: bool) {
     for o in out.iter_mut().take(poly.len()) {
         *o = T::zero();
     }
-    let mut row = vec![1u64];
+    // Update Pascal's row from the right so each sum reads the previous row.
+    let mut row = [1u64; MAX_DEGREE + 1];
     for m in 0..=deg {
-        if m > 0 {
-            let mut next = vec![1u64; m + 1];
-            for j in 1..m {
-                next[j] = row[j - 1] + row[j];
-            }
-            row = next;
+        for j in (1..m).rev() {
+            row[j] += row[j - 1];
         }
-        for (j, &b) in row.iter().enumerate() {
+        for (j, &b) in row[..=m].iter().enumerate() {
             out[j] = out[j] + poly[m] * T::from_f64(b as f64) * pw[m - j];
         }
     }
