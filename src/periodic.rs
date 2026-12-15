@@ -14,7 +14,7 @@
 //! a fixed perturbation of the operator of that size, which near-null directions of a solve can amplify. [`dmat_c`]
 //! forms the entries in octo-double and keeps the f64 remainder of each beside its nearest double-double
 //! ([`DMatC`]): those lanes apply hi + lo + c, good to about 2^-159.
-use crate::lane::{DMat, Lane, DV, OV, QV};
+use crate::lane::{DMat, Lane};
 use multidouble::dd::DD;
 use multidouble::field::Fl;
 use multidouble::od::OD;
@@ -389,7 +389,54 @@ pub struct DMatC<const B: usize> {
     pub c: DMat<B>,
 }
 
+/// A borrowed derivative matrix with an optional remainder for quad- and octo-double lanes.
+#[derive(Clone, Copy)]
+pub struct DMatRef<'a, const B: usize> {
+    pub d: &'a DMat<B>,
+    pub c: Option<&'a DMat<B>>,
+}
+
+impl<const B: usize> DMatRef<'_, B> {
+    /// Apply the matrix to one lane vector of the output.
+    #[inline(always)]
+    pub fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T {
+        match self.c {
+            Some(c) if DMatC::<B>::wide::<T>() => self.d.apply_lane(b, f) + c.apply_lane(b, f),
+            _ => self.d.apply_lane(b, f),
+        }
+    }
+
+    /// Apply the matrix to the whole field.
+    #[inline(always)]
+    pub fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        match self.c {
+            Some(c) if DMatC::<B>::wide::<T>() => self.d.apply(f) + c.apply(f),
+            _ => self.d.apply(f),
+        }
+    }
+
+    /// Apply the matrix to coefficient j alone, leaving the other coefficients of out unchanged.
+    pub fn apply_at<T: Lane>(&self, x: &Fl<T, B>, j: usize, out: &mut Fl<T, B>) {
+        assert!(T::NJ > 0, "DMatC::apply_at: a lane without jet coefficients");
+        if T::VAL_OD {
+            out.set_coef_od(j, &self.apply(&x.coef_od(j)));
+        } else if T::VAL_QD {
+            out.set_coef_qd(j, &self.apply(&x.coef_qd(j)));
+        } else {
+            out.set_coef(j, &self.apply(&x.coef(j)));
+        }
+    }
+}
+
 impl<const B: usize> DMatC<B> {
+    /// Borrow both parts without copying matrix storage.
+    pub fn view(&self) -> DMatRef<'_, B> {
+        DMatRef {
+            d: &self.d,
+            c: Some(&self.c),
+        }
+    }
+
     /// from the entries in octo-double, row-major (8 B)^2: hi = RN(A), lo = RN(A - hi), c = RN(A - hi - lo)
     pub fn from_od(a: &[OD]) -> Self {
         let m = 8 * B;
@@ -429,34 +476,14 @@ impl<const B: usize> DMatC<B> {
     /// octo-double lanes, each product in the lane's arithmetic (`MatLane::dmat_apply`)
     #[inline(always)]
     pub fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
-        if Self::wide::<T>() {
-            self.d.apply(f) + self.c.apply(f)
-        } else {
-            self.d.apply(f)
-        }
+        self.view().apply(f)
     }
 
     /// coefficient j of A x into coefficient j of out, on a jet lane (`Lane::NJ` > 0): [`DMatC::apply`] on the
     /// coefficient's values in the jet's own coefficient arithmetic (octo-, quad- or double-double), bitwise
     /// coefficient j of `apply(x)`; the other coefficients of out are left as they are
     pub fn apply_at<T: Lane>(&self, x: &Fl<T, B>, j: usize, out: &mut Fl<T, B>) {
-        assert!(T::NJ > 0, "DMatC::apply_at: a lane without jet coefficients");
-        if T::VAL_OD {
-            let r = self.apply(&Fl::<OV, B>(std::array::from_fn(|b| x.0[b].coef_od(j))));
-            for b in 0..B {
-                out.0[b].set_coef_od(j, r.0[b]);
-            }
-        } else if T::VAL_QD {
-            let r = self.apply(&Fl::<QV, B>(std::array::from_fn(|b| x.0[b].coef_qd(j))));
-            for b in 0..B {
-                out.0[b].set_coef_qd(j, r.0[b]);
-            }
-        } else {
-            let r = self.apply(&Fl::<DV, B>(std::array::from_fn(|b| x.0[b].coef(j))));
-            for b in 0..B {
-                out.0[b].set_coef(j, r.0[b]);
-            }
-        }
+        self.view().apply_at(x, j, out)
     }
 
     /// A 1, the row sums of the matrix as the lane T applies it ([`DMatC::apply`] of the constant 1). For a matrix

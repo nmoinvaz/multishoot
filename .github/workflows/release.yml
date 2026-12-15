@@ -7,6 +7,10 @@ on:
         required: true
         type: string
 
+# A second dispatch waits for the running one rather than racing it to push.
+concurrency:
+  group: release
+  cancel-in-progress: false
 permissions:
   contents: read
 

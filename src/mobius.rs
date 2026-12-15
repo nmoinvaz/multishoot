@@ -39,6 +39,20 @@ use crate::lane::{Lane, LaneConst};
 use multidouble::field::Fl;
 use multidouble::od::OD;
 
+/// One positive order of the product w g for w = (1 - t_l tau) / (1 + at_l tau).
+/// The caller supplies the two latest terms of g and the preceding product, so a rolling
+/// history suffices. Order zero is g_0. The recurrence is stable for |at_l| < 1.
+#[inline]
+pub fn mul_w_step<T: Lane, const B: usize>(
+    t_l: LaneConst,
+    at_l: LaneConst,
+    g: Fl<T, B>,
+    prev_g: Fl<T, B>,
+    prev_wg: Fl<T, B>,
+) -> Fl<T, B> {
+    (g - t_l.mul(prev_g)) - at_l.mul(prev_wg)
+}
+
 /// The Moebius variable tau = t / t_l, t = (1 - w) / (1 + a w), of a series about w = 1 summed at w_l (tau = 1). Its
 /// constants follow from a and w_l when it is made, so another a or w_l takes a new variable.
 #[derive(Clone, Debug)]
@@ -172,7 +186,7 @@ impl Mobius {
         if k == 0 {
             g[0]
         } else {
-            (g[k] - self.t_l.mul(g[k - 1])) - self.at_l.mul(wg[k - 1])
+            mul_w_step(self.t_l, self.at_l, g[k], g[k - 1], wg[k - 1])
         }
     }
 

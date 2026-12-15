@@ -1162,3 +1162,40 @@ fn f64_by_double_block_is_the_double_double_jacobian() {
         assert!(e_fu > f64::EPSILON, "control did not fire: {e_fu:e}");
     }
 }
+
+#[test]
+fn mixed_lu_batches_match_individual_solves() {
+    let (sh, z) = planted();
+    let n = sh.len();
+    let nrhs = 9;
+    let rhs: Vec<_> = (0..n * nrhs).map(|i| (i % 73) as f64 - 36.0).collect();
+    for storage in [Storage::Dense, Storage::Staircase] {
+        let lu = sh.mixed_lu::<Fu>(&parts(&z), storage, false).unwrap();
+        assert_eq!(lu.n(), n);
+        let mut forward = Vec::new();
+        for transpose in [false, true] {
+            let mut reference: Vec<_> = rhs.iter().copied().map(DD::from_f64).collect();
+            for row in reference.chunks_exact_mut(n) {
+                if transpose {
+                    lu.solve_t(row);
+                } else {
+                    lu.solve(row);
+                }
+            }
+            if transpose {
+                assert_ne!(reference, forward);
+            } else {
+                forward = reference.clone();
+            }
+            for par in [false, true] {
+                let mut hi = rhs.clone();
+                let mut lo = vec![0.0; rhs.len()];
+                lu.solve_many(&mut hi, &mut lo, nrhs, transpose, par);
+                for (i, x) in reference.iter().enumerate() {
+                    assert_eq!(hi[i].to_bits(), x.hi.to_bits());
+                    assert_eq!(lo[i].to_bits(), x.lo.to_bits());
+                }
+            }
+        }
+    }
+}

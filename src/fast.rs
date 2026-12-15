@@ -44,6 +44,31 @@ pub enum MixedLu {
 }
 
 impl MixedLu {
+    /// Order of the original system.
+    pub fn n(&self) -> usize {
+        match self {
+            Self::Dense(lu) => lu.n,
+            Self::Staircase(lu) => lu.n,
+        }
+    }
+
+    /// Solve the transposed system in place.
+    pub fn solve_t(&self, b: &mut [DD]) {
+        match self {
+            Self::Dense(lu) => lu.solve_t(b),
+            Self::Staircase(lu) => lu.solve_t(b),
+        }
+    }
+
+    /// Solve nrhs rows of length n in place, in separate high and low parts.
+    /// Each row has the bits of [`Self::solve`] or, for the transpose, [`Self::solve_t`].
+    pub fn solve_many(&self, bh: &mut [f64], bl: &mut [f64], nrhs: usize, transpose: bool, par: bool) {
+        match self {
+            Self::Dense(lu) => lu.solve_many(bh, bl, nrhs, transpose, par),
+            Self::Staircase(lu) => lu.solve_many(bh, bl, nrhs, transpose, par),
+        }
+    }
+
     /// Solve J x = b in place, in double-double with the f64 factors
     pub fn solve(&self, b: &mut [DD]) {
         match self {
