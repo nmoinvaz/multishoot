@@ -1,5 +1,9 @@
 name: Lint
 on: [workflow_dispatch, pull_request]
+# A push to a pull request cancels the run of its previous commit
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: always
 defaults:
