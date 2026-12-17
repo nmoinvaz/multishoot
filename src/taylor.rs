@@ -481,15 +481,16 @@ pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
     let mut w = Work::<DV, B>::new(E::NF, E::NAUX, plan.kt);
     let mut xs = vec![xa];
     let mut x = xa;
-    let mut s = s0.to_vec();
     let dir = if xb > xa { 1.0 } else { -1.0 };
     let fail = |x: f64, failure: PathFailure| Err(PathError { x, failure });
     while (xb - x) * dir > 0.0 {
         if xs.len() > max_steps {
             return Ok(None);
         }
-        for (f, sf) in s.iter().enumerate() {
-            w.c[f][0] = *sf;
+        if xs.len() == 1 {
+            for (f, sf) in s0.iter().enumerate() {
+                w.c[f][0] = *sf;
+            }
         }
         eq.taylor_coeffs(x, g, &mut w);
         for (field, cf) in w.c.iter().enumerate() {
@@ -511,8 +512,13 @@ pub(crate) fn plan_path_within<E: Equations<B>, const B: usize>(
         if xn == x {
             return fail(x, PathFailure::Stall { h });
         }
-        let hd = DD::from_f64(xn) - DD::from_f64(x);
-        s = w.c.iter().map(|cf| horner(&cf[..=plan.kt], hd)).collect();
+        // Only the next step needs the state. Write it straight into order zero.
+        if xn != xb {
+            let hd = DD::from_f64(xn) - DD::from_f64(x);
+            for cf in &mut w.c {
+                cf[0] = horner(&cf[..=plan.kt], hd);
+            }
+        }
         x = xn;
         xs.push(x);
     }
