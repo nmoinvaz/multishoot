@@ -189,16 +189,18 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// the offsets in z of the fields block b reads (besides the globals): the left data, the segment's source node,
     /// or the right data
     pub fn block_inputs(&self, b: usize) -> Vec<usize> {
-        let m = Self::M;
-        let k = self.k();
-        if b == 0 {
-            (0..E::NL).map(|f| f * m).collect()
-        } else if b < k {
-            let o = self.off_node(self.seg_source(b));
-            (0..E::NF).map(|f| o + f * m).collect()
+        self.input_offsets(b).collect()
+    }
+
+    pub(crate) fn input_offsets(&self, b: usize) -> impl ExactSizeIterator<Item = usize> {
+        let (start, fields) = if b == 0 {
+            (0, E::NL)
+        } else if b < self.k() {
+            (self.off_node(self.seg_source(b)), E::NF)
         } else {
-            (0..E::NR).map(|f| self.off_right() + f * m).collect()
-        }
+            (self.off_right(), E::NR)
+        };
+        (0..fields).map(move |f| start + f * Self::M)
     }
 
     /// the offset of the node whose fields block b's state is matched to

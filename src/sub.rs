@@ -83,7 +83,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let mut owner: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
         for (ti, &(b, seed)) in tasks.iter().enumerate() {
             if blocks.binary_search(&b).is_ok() {
-                for (jj, c) in self.seed_columns(b, seed).into_iter().enumerate() {
+                for (jj, c) in self.column_range(b, seed).enumerate() {
                     owner.insert((b, c), (ti, jj));
                 }
             }
@@ -226,7 +226,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let g: Vec<P::V> = self.globals::<P>(z).into_iter().map(P::splat).collect();
             let prep = self.prep(z)?;
             let one = |&b: &usize| {
-                let inp: Vec<Fl<P::V, B>> = self.block_inputs(b).iter().map(|&o| self.load::<P>(z, o)).collect();
+                let inp: Vec<Fl<P::V, B>> = self.input_offsets(b).map(|o| self.load::<P>(z, o)).collect();
                 (
                     b,
                     self.block_rows::<P>(z, b, &self.block_state::<P::V>(b, &inp, &g, &prep)),

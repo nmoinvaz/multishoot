@@ -84,7 +84,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     pub fn jac_tasks(&self) -> Vec<(usize, Seed)> {
         let mut tasks = Vec::new();
         for b in 0..self.k() + 1 {
-            for f in 0..self.block_inputs(b).len() {
+            for f in 0..self.input_offsets(b).len() {
                 if E::POINTWISE {
                     tasks.push((b, Seed::Points(f)));
                     continue;
@@ -102,11 +102,27 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
 
     /// The z indices of a task's columns
     pub fn seed_columns(&self, b: usize, s: Seed) -> Vec<usize> {
-        match s {
-            Seed::Field(f, j) => vec![self.block_inputs(b)[f] + j],
-            Seed::Points(f) => (0..Self::M).map(|j| self.block_inputs(b)[f] + j).collect(),
-            Seed::Global(i) => vec![self.off_global() + i],
-        }
+        self.column_range(b, s).collect()
+    }
+
+    pub(crate) fn column_range(&self, b: usize, seed: Seed) -> std::ops::Range<usize> {
+        let input = |f| self.input_offsets(b).nth(f).expect("field outside block");
+        let (start, count) = match seed {
+            Seed::Field(f, j) => (input(f) + j, 1),
+            Seed::Points(f) => (input(f), Self::M),
+            Seed::Global(i) => (self.off_global() + i, 1),
+        };
+        start..start + count
+    }
+
+    /// Pointwise columns touch one point per field. Other columns touch every row of the block.
+    pub(crate) fn task_rows(seed: Seed, jj: usize) -> impl Iterator<Item = usize> {
+        let (start, step) = if matches!(seed, Seed::Points(_)) {
+            (jj, Self::M)
+        } else {
+            (0, 1)
+        };
+        (start..E::NF * Self::M).step_by(step.max(1))
     }
 
     /// One column task: block b's state (NF M values) differentiated along the seed, with dual lanes, at the values
@@ -133,10 +149,9 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     ) -> Vec<P::Scalar> {
         let m = Self::M;
         let inp: Vec<Fl<P::U, B>> = self
-            .block_inputs(b)
-            .iter()
+            .input_offsets(b)
             .enumerate()
-            .map(|(fi, &o)| {
+            .map(|(fi, o)| {
                 let t = match seed {
                     Seed::Field(f, j) if f == fi => Fl::<P::V, B>::unit(j),
                     Seed::Points(f) if f == fi => Fl::<P::V, B>::splat(multidouble::dd::DD::ONE),
@@ -223,10 +238,9 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     ) -> Vec<Vec<P::Scalar>> {
         let m = Self::M;
         let inp: Vec<Fl<T, B>> = self
-            .block_inputs(b)
-            .iter()
+            .input_offsets(b)
             .enumerate()
-            .map(|(fi, &o)| {
+            .map(|(fi, o)| {
                 let t: Vec<Fl<P::V, B>> = seeds
                     .iter()
                     .map(|seed| match *seed {
@@ -301,21 +315,14 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 cq[idx] = P::part(s, q);
             }
         };
-        let nf = E::NF;
         for (&(b, seed), col) in tasks.iter().zip(cols) {
             let r0 = self.row_block(b);
-            for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+            for (jj, cj) in self.column_range(b, seed).enumerate() {
                 #[cfg(feature = "mutate")]
                 if self.control == crate::control::Control::DropColumn(cj) {
                     continue;
                 }
-                // a pointwise task's column jj has point jj of every output field; any other task's column is whole
-                let rows: Vec<usize> = if let Seed::Points(_) = seed {
-                    (0..nf).map(|q| q * m + jj).collect()
-                } else {
-                    (0..nf * m).collect()
-                };
-                for r in rows {
+                for r in Self::task_rows(seed, jj) {
                     for (q, cq) in c.iter_mut().enumerate() {
                         cq[cj * ld + r0 + r] = P::part(col[r], q);
                     }
