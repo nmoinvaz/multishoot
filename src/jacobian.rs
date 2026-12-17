@@ -309,8 +309,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let ld = ld_for(l);
         let mut c: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * l]).collect();
         let add = |c: &mut [Vec<f64>], idx: usize, v: P::Scalar| {
-            let cur: Vec<f64> = (0..P::PARTS).map(|q| c[q][idx]).collect();
-            let s = P::from_raw(&cur) + v;
+            let s = crate::residual::matrix_entry::<P>(c, idx) + v;
             for (q, cq) in c.iter_mut().enumerate() {
                 cq[idx] = P::part(s, q);
             }

@@ -9,6 +9,22 @@ use multidouble::precision::Precision;
 use multidouble::simd::Native;
 use rayon::prelude::*;
 
+/// The built-in precisions need at most eight parts. Allow larger user precisions too.
+fn with_parts<T: Copy, R>(n: usize, zero: T, mut read: impl FnMut(usize) -> T, use_parts: impl FnOnce(&[T]) -> R) -> R {
+    if n > 8 {
+        return use_parts(&(0..n).map(read).collect::<Vec<_>>());
+    }
+    let mut parts = [zero; 8];
+    for (q, part) in parts[..n].iter_mut().enumerate() {
+        *part = read(q);
+    }
+    use_parts(&parts[..n])
+}
+
+pub(crate) fn matrix_entry<P: Precision<Native>>(c: &[Vec<f64>], k: usize) -> P::Scalar {
+    with_parts(c.len(), 0.0, |q| c[q][k], P::from_raw)
+}
+
 impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// Checks that z has PARTS part arrays of the problem's length.
     pub fn check_z<P: Precision<Native>>(&self, z: &[&[f64]]) -> Result<(), String> {
@@ -33,8 +49,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let m = Self::M;
         let keep = self.kept(z.len());
         if keep == z.len() {
-            let parts: Vec<&[f64]> = z.iter().map(|p| &p[off..off + m]).collect();
-            return P::load_field(&parts);
+            return with_parts(z.len(), &[][..], |q| &z[q][off..off + m], P::load_field);
         }
         let zero = vec![0.0; m];
         let parts: Vec<&[f64]> = z
@@ -49,12 +64,12 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// globals and the pinned unknowns see the same value of an unknown as the blocks do, normalized or not
     pub fn scalar<P: Precision<Native>>(&self, z: &[&[f64]], i: usize) -> P::Scalar {
         let keep = self.kept(z.len()).min(z.len());
-        let parts: Vec<f64> = (0..P::PARTS).map(|q| if q < keep { z[q][i] } else { 0.0 }).collect();
+        let part = |q: usize| if q < keep { z[q][i] } else { 0.0 };
         #[cfg(feature = "mutate")]
         if self.control == crate::control::Control::RenormScalar {
-            return P::new(&parts);
+            return with_parts(P::PARTS, 0.0, part, P::new);
         }
-        P::from_raw(&parts)
+        with_parts(P::PARTS, 0.0, part, P::from_raw)
     }
 
     /// The globals of z
