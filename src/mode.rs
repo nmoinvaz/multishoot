@@ -370,7 +370,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let column = |t: &(usize, Seed)| self.jac_column_at::<P>(z, &g, &prep, steps, *t);
         let cols: Vec<Vec<P::Scalar>> = map_items(&tasks, par, column);
         let mut c: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
-        let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
+        let at = crate::residual::matrix_entry::<P>;
         let put = |c: &mut [Vec<f64>], k: usize, v: P::Scalar| {
             for (q, cq) in c.iter_mut().enumerate() {
                 cq[k] = P::part(v, q);
@@ -594,7 +594,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let cols: Vec<[Vec<P::Scalar>; 2]> = map_items(&tasks, par, column);
         let mut re: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
         let mut im: Vec<Vec<f64>> = (0..P::PARTS).map(|_| vec![0.0; ld * n]).collect();
-        let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
+        let at = crate::residual::matrix_entry::<P>;
         let put = |c: &mut [Vec<f64>], k: usize, v: P::Scalar| {
             for (q, cq) in c.iter_mut().enumerate() {
                 cq[k] = P::part(v, q);

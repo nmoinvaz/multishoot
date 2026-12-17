@@ -319,7 +319,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     ) {
         let m = Self::M;
         let dd = self.projector_dd();
-        let at = |c: &[Vec<f64>], k: usize| P::from_raw(&c.iter().map(|cq| cq[k]).collect::<Vec<_>>());
+        let at = crate::residual::matrix_entry::<P>;
         let put = |c: &mut [Vec<f64>], k: usize, v: P::Scalar| {
             for (q, cq) in c.iter_mut().enumerate() {
                 cq[k] = P::part(v, q);
