@@ -69,9 +69,8 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let prep = self.prep(z)?;
         let one = |b: usize| -> State<P::U, B> {
             let inp: Vec<Fl<P::U, B>> = self
-                .block_inputs(b)
-                .iter()
-                .map(|&o| P::field_dual(&self.load::<P>(z, o), &self.seed_field::<P>(v, o)))
+                .input_offsets(b)
+                .map(|o| P::field_dual(&self.load::<P>(z, o), &self.seed_field::<P>(v, o)))
                 .collect();
             self.block_state::<P::U>(b, &inp, &g, &prep)
         };

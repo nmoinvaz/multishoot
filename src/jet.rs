@@ -76,7 +76,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             .collect();
         let prep = self.prep(&zs[0])?;
         let one = |b: usize| -> State<P::J<N>, B> {
-            let inp: Vec<Fl<P::J<N>, B>> = self.block_inputs(b).iter().map(|&o| fld_jet(o)).collect();
+            let inp: Vec<Fl<P::J<N>, B>> = self.input_offsets(b).map(&fld_jet).collect();
             self.block_state::<P::J<N>>(b, &inp, &g, &prep)
         };
         let nb = self.k() + 1;
@@ -240,7 +240,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             tangent: None,
             pair: None,
             zs: Vec::new(),
-            inputs: (0..nb).map(|b| vec![zero; self.block_inputs(b).len()]).collect(),
+            inputs: (0..nb).map(|b| vec![zero; self.input_offsets(b).len()]).collect(),
             g: vec![<P::J<N> as BaseLane>::zero(); E::NG],
             kept,
             states: vec![vec![zero; E::NF]; nb],
@@ -280,7 +280,7 @@ impl<'a, E: Equations<B>, P: Precision<Native>, const N: usize, const B: usize> 
             self.prep = Some(sh.prep(z)?);
         }
         for (b, inp) in self.inputs.iter_mut().enumerate() {
-            for (f, &o) in sh.block_inputs(b).iter().enumerate() {
+            for (f, o) in sh.input_offsets(b).enumerate() {
                 P::field_set_coef(&mut inp[f], k, &sh.load::<P>(z, o));
             }
         }
@@ -353,7 +353,7 @@ impl<'a, E: Equations<B>, P: Precision<Native>, const N: usize, const B: usize> 
         let Pair { s: t, base } = &mut **self.pair.as_mut().expect("made above");
         let zj: Vec<&[f64]> = self.zs[j].iter().map(|p| p.as_slice()).collect();
         for (b, inp) in t.inputs.iter_mut().enumerate() {
-            for (f, &o) in sh.block_inputs(b).iter().enumerate() {
+            for (f, o) in sh.input_offsets(b).enumerate() {
                 P::field_set_coef(&mut inp[f], 1, &sh.load::<P>(&zj, o).mul_pwr2(up));
             }
         }

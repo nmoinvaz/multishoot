@@ -145,10 +145,9 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         );
         let b = group[0].0;
         let inp: Vec<Fl<T, B>> = self
-            .block_inputs(b)
-            .iter()
+            .input_offsets(b)
             .enumerate()
-            .map(|(fi, &o)| {
+            .map(|(fi, o)| {
                 let mut x = Fl::<T, B>::from_vt(&self.load::<Double>(z, o), &Fl::zero());
                 for (k, &(_, seed)) in group.iter().enumerate() {
                     match seed {
@@ -207,17 +206,6 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         Ok(cols.into_iter().flatten().collect())
     }
 
-    /// The rows (within its block) of a task's column jj: point jj of every output field for a pointwise task, every
-    /// row otherwise
-    fn task_rows(seed: Seed, jj: usize) -> Vec<usize> {
-        let (nf, m) = (E::NF, Self::M);
-        if let Seed::Points(_) = seed {
-            (0..nf).map(|q| q * m + jj).collect()
-        } else {
-            (0..nf * m).collect()
-        }
-    }
-
     /// whether the Jacobian's column c is dropped by `Control::DropColumn`
     fn dropped(&self, _c: usize) -> bool {
         #[cfg(feature = "mutate")]
@@ -249,7 +237,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let mut c = vec![0.0; ld * l];
         for (&(b, seed), col) in groups.iter().flatten().zip(&cols) {
             let r0 = self.row_block(b);
-            for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+            for (jj, cj) in self.column_range(b, seed).enumerate() {
                 if self.dropped(cj) {
                     continue;
                 }
@@ -346,17 +334,16 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let mut dd_cols: HashMap<(usize, usize), Vec<DD>> = HashMap::new();
         for ((b, seed), col) in tasks.zip(&cols) {
             let r0 = self.row_block(b);
-            for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+            for (jj, cj) in self.column_range(b, seed).enumerate() {
                 if self.dropped(cj) {
                     continue;
                 }
-                let rows = Self::task_rows(seed, jj);
-                for &r in &rows {
+                for r in Self::task_rows(seed, jj) {
                     c[cj * ld + r0 + r] = col[r].hi;
                 }
                 if kinds[b] == BlockLanes::Double {
                     let mut v = vec![DD::ZERO; E::NF * m];
-                    for &r in &rows {
+                    for r in Self::task_rows(seed, jj) {
                         v[r] = col[r];
                     }
                     dd_cols.insert((b, cj), v);
@@ -495,7 +482,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let rb = self.row_block(b);
             for &i in &by_block[b] {
                 let (seed, col) = (tasks[i].1, &cols[i]);
-                for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+                for (jj, cj) in self.column_range(b, seed).enumerate() {
                     if self.dropped(cj) {
                         continue;
                     }
@@ -627,7 +614,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             let mut ddc: HashMap<usize, Vec<DD>> = HashMap::new();
             for &i in &by_block[b] {
                 let (seed, col) = (tasks[i].1, &cols[i]);
-                for (jj, cj) in self.seed_columns(b, seed).into_iter().enumerate() {
+                for (jj, cj) in self.column_range(b, seed).enumerate() {
                     if self.dropped(cj) {
                         continue;
                     }
