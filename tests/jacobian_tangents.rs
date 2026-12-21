@@ -108,6 +108,19 @@ fn quad_jacobian_tangents_is_jacobian_bitwise() {
     }
 }
 
+/// The control of `quad_jacobian_tangents_is_jacobian_bitwise` (feature `mutate`): with each evaluation's tangents
+/// shifted by one column (`Control::TangentShift`, the value in the first), the one-, four- and eight-tangent quad
+/// Jacobians all differ from `jacobian::<Quad>`, which runs without the tangent controls.
+#[cfg(feature = "mutate")]
+#[test]
+fn quad_jacobian_tangents_control_shift() {
+    let (mut cy, zc) = cylinder();
+    cy.set_control(multishoot::control::Control::TangentShift);
+    let c = compare_quad(&cy, &zc[..4], true);
+    println!("control, tangents shifted: entries that differ (Qu, Qun<4>, Qun<8>) {c:?}");
+    assert!(c.iter().all(|&d| d > 0), "control did not fire as written: {c:?}");
+}
+
 /// a Jacobian's fingerprint: its leading dimension and every part of every entry
 fn fingerprint(j: &(Vec<Vec<f64>>, usize)) -> u64 {
     let mut f = Fnv::new();
