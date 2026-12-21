@@ -1,14 +1,15 @@
-//! The octo-double Jacobian with several tangents per evaluation (`Shooting::jacobian_tangents` with multidouble's
-//! `Oun<N>`) against the Jacobian with one (`Shooting::jacobian` at `Octo`, `Ou` lanes): the eigenproblem `Cylinder`
-//! (two globals, two extra rows, planned segments) and the planted problem with projected rows, at states perturbed
-//! off the solution; and the layout as a problem with n tangents per evaluation (`Shooting::with_tangents`) against
-//! the layout, through multisolver's Newton step.
+//! The quad- and octo-double Jacobians with several tangents per evaluation (`Shooting::jacobian_tangents` with
+//! multidouble's `Qun<N>` and `Oun<N>`) against the Jacobian with one (`Qu`, `Ou`) and against `Shooting::jacobian`,
+//! which takes four: the eigenproblem `Cylinder` (two globals, two extra rows, planned segments) and the planted
+//! problem with projected rows, at states perturbed off the solution; `Shooting::jacobian`'s bits against those the
+//! one-tangent Jacobian gave before it took four; and the layout as a problem with n tangents per evaluation
+//! (`Shooting::with_tangents`) against the layout, through multisolver's Newton step.
 mod common;
 
-use common::{as_pointwise, perturbed, Cylinder, Planted};
-use multishoot::multidouble::native::{Ou, Oun};
+use common::{as_pointwise, perturbed, Cylinder, Fnv, Planted};
+use multishoot::multidouble::native::{Ou, Oun, Qu, Qun};
 use multishoot::periodic::Parity;
-use multishoot::{Equations, Native, Octo, Precision, Problem, Shooting};
+use multishoot::{Equations, Native, Octo, Precision, Problem, Quad, Shooting};
 use multisolver::newton::Step;
 use multisolver::prec::{parts, widen};
 
@@ -36,6 +37,17 @@ fn compare<E: Equations<B>, const B: usize>(sh: &Shooting<E, B>, z8: &[Vec<f64>]
         entries_differ(&one, &sh.jacobian_tangents::<Octo, Ou>(&z, par).unwrap()),
         entries_differ(&one, &sh.jacobian_tangents::<Octo, Oun<4>>(&z, par).unwrap()),
         entries_differ(&one, &sh.jacobian_tangents::<Octo, Oun<8>>(&z, par).unwrap()),
+    ]
+}
+
+/// (Qu, Qun<4>, Qun<8>) against `jacobian::<Quad>` at the state, entries that differ
+fn compare_quad<E: Equations<B>, const B: usize>(sh: &Shooting<E, B>, z4: &[Vec<f64>], par: bool) -> [usize; 3] {
+    let z = parts(z4);
+    let one = sh.jacobian::<Quad>(&z, par).unwrap();
+    [
+        entries_differ(&one, &sh.jacobian_tangents::<Quad, Qu>(&z, par).unwrap()),
+        entries_differ(&one, &sh.jacobian_tangents::<Quad, Qun<4>>(&z, par).unwrap()),
+        entries_differ(&one, &sh.jacobian_tangents::<Quad, Qun<8>>(&z, par).unwrap()),
     ]
 }
 
@@ -73,6 +85,87 @@ fn jacobian_tangents_is_jacobian_bitwise() {
             "par {par}: a multi-tangent Jacobian is not jacobian's"
         );
     }
+}
+
+/// Pass, written before the first run: on `Cylinder` and on the projected planted problem, at states perturbed by
+/// 1e-3, the quad-double Jacobian with one tangent per evaluation through `jacobian_tangents` (Qu), with four and with
+/// eight (Qun<4>, Qun<8>) is `jacobian::<Quad>`'s, every part of every entry, with and without threads (0 entries
+/// differ).
+#[test]
+fn quad_jacobian_tangents_is_jacobian_bitwise() {
+    let (cy, zc) = cylinder();
+    let (pr, zp) = projected();
+    let narrow = |z: &[Vec<f64>]| z[..4].to_vec();
+    for par in [false, true] {
+        let c = compare_quad(&cy, &narrow(&zc), par);
+        let p = compare_quad(&pr, &narrow(&zp), par);
+        println!("par {par}: entries that differ (Qu, Qun<4>, Qun<8>): cylinder {c:?}, projected planted {p:?}");
+        assert_eq!(
+            (c, p),
+            ([0; 3], [0; 3]),
+            "par {par}: a multi-tangent quad Jacobian is not jacobian's"
+        );
+    }
+}
+
+/// a Jacobian's fingerprint: its leading dimension and every part of every entry
+fn fingerprint(j: &(Vec<Vec<f64>>, usize)) -> u64 {
+    let mut f = Fnv::new();
+    f.f64(j.1 as f64);
+    j.0.iter().flatten().for_each(|&x| f.f64(x));
+    f.0
+}
+
+/// the fingerprints of `jacobian::<Quad>` and `jacobian::<Octo>` on `Cylinder` and the projected planted problem
+fn default_fingerprints(
+    (cy, zc): &(Shooting<Cylinder<1>, 1>, Vec<Vec<f64>>),
+    (pr, zp): &(Shooting<Planted<2>, 2>, Vec<Vec<f64>>),
+    par: bool,
+) -> [u64; 4] {
+    [
+        fingerprint(&cy.jacobian::<Quad>(&parts(&zc[..4]), par).unwrap()),
+        fingerprint(&pr.jacobian::<Quad>(&parts(&zp[..4]), par).unwrap()),
+        fingerprint(&cy.jacobian::<Octo>(&parts(zc), par).unwrap()),
+        fingerprint(&pr.jacobian::<Octo>(&parts(zp), par).unwrap()),
+    ]
+}
+
+/// `default_fingerprints` as the one-tangent Jacobian (`Qu`, `Ou` lanes) of multishoot 10.2.0 gave them, recorded on
+/// aarch64 (NEON)
+const DEFAULT_REFERENCE: [u64; 4] = [
+    0x423448ad18b62182,
+    0x760efddfe5918449,
+    0x68e44ae91c02a45d,
+    0x034756b24b32014a,
+];
+
+/// Pass, written before the first run: `jacobian::<Quad>` and `jacobian::<Octo>`, which take four tangents per
+/// evaluation, have the bits the one-tangent Jacobian had: their fingerprints on `Cylinder` and the projected planted
+/// problem equal the reference, with and without threads, on every SIMD backend of the CI matrix.
+#[test]
+fn default_jacobians_keep_their_bits() {
+    for par in [false, true] {
+        let h = default_fingerprints(&cylinder(), &projected(), par);
+        println!(
+            "par {par}: fingerprints [{}]",
+            h.iter().map(|x| format!("{x:#018x}")).collect::<Vec<_>>().join(", ")
+        );
+        assert_eq!(h, DEFAULT_REFERENCE, "par {par}: a default Jacobian's bits changed");
+    }
+}
+
+/// The control of `default_jacobians_keep_their_bits` (feature `mutate`): with column 5 dropped
+/// (`Control::DropColumn(5)`), every fingerprint differs from the reference.
+#[cfg(feature = "mutate")]
+#[test]
+fn default_jacobians_control_drop_column() {
+    let (mut cy, mut pr) = (cylinder(), projected());
+    cy.0.set_control(multishoot::control::Control::DropColumn(5));
+    pr.0.set_control(multishoot::control::Control::DropColumn(5));
+    let h = default_fingerprints(&cy, &pr, true);
+    let same = h.iter().zip(&DEFAULT_REFERENCE).filter(|(a, b)| a == b).count();
+    println!("control, column 5 dropped: {same} of 4 fingerprints equal the reference");
+    assert_eq!(same, 0, "control did not fire: {h:x?}");
 }
 
 /// The control of `jacobian_tangents_is_jacobian_bitwise` (feature `mutate`): with each evaluation's tangents read in
