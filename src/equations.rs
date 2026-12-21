@@ -32,8 +32,11 @@ pub struct Work<T: Lane, const B: usize> {
 impl<T: Lane, const B: usize> Work<T, B> {
     /// every entry of every series zero, as `new` makes them
     pub fn clear(&mut self) {
+        // a zero stored entry by entry, which the compiler can write as zeros rather than copy from one held value
         for v in self.c.iter_mut().chain(self.aux.iter_mut()) {
-            v.fill(Fl::<T, B>::zero());
+            for x in v.iter_mut() {
+                *x = Fl::<T, B>::zero();
+            }
         }
     }
 
