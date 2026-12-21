@@ -16,11 +16,12 @@ use crate::shooting::Shooting;
 use multidouble::dual::Tangents;
 use multidouble::field::Fl;
 use multidouble::linalg::ld_for;
-use multidouble::native::{Ou, Oun};
-use multidouble::precision::{Octo, Precision};
+use multidouble::native::{Ou, Oun, Qun};
+use multidouble::precision::{Octo, Precision, Quad};
 use multidouble::simd::Native;
 use multisolver::Problem;
 use rayon::prelude::*;
+use std::any::TypeId;
 
 /// A row's factor of the Jacobian's scaling in P and its product by +0
 pub(crate) type RowFactor<P> = (<P as Precision<Native>>::Scalar, <P as Precision<Native>>::Scalar);
@@ -183,8 +184,16 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         out
     }
 
-    /// The exact Jacobian at z: (PARTS column-major part arrays, ld). The system must be square.
+    /// The exact Jacobian at z: (PARTS column-major part arrays, ld). The system must be square. Quad- and octo-double
+    /// form four columns per block evaluation (`jacobian_tangents` with `Qun<4>`, `Oun<4>`), with the bits of one.
     pub fn jacobian<P: Precision<Native>>(&self, z: &[&[f64]], par: bool) -> Result<(Vec<Vec<f64>>, usize), String> {
+        // quad- and octo-double: four tangents per evaluation, the value formed once for them, the same bits
+        if TypeId::of::<P>() == TypeId::of::<Octo>() {
+            return self.tangent_jacobian::<Octo, Oun<4>>(z, par, false);
+        }
+        if TypeId::of::<P>() == TypeId::of::<Quad>() {
+            return self.tangent_jacobian::<Quad, Qun<4>>(z, par, false);
+        }
         self.check_z::<P>(z)?;
         if !self.is_square() {
             return Err(format!("jacobian: {} rows for {} unknowns", self.rows(), self.len()));
@@ -205,6 +214,16 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         z: &[&[f64]],
         par: bool,
     ) -> Result<(Vec<Vec<f64>>, usize), String> {
+        self.tangent_jacobian::<P, T>(z, par, true)
+    }
+
+    /// `jacobian_tangents`, under the tangent controls (`TangentOrder`, `TangentShift`) only with `controls`
+    fn tangent_jacobian<P: Precision<Native>, T: Lane + Tangents<V = P::V>>(
+        &self,
+        z: &[&[f64]],
+        par: bool,
+        controls: bool,
+    ) -> Result<(Vec<Vec<f64>>, usize), String> {
         self.check_z::<P>(z)?;
         if !self.is_square() {
             return Err(format!("jacobian: {} rows for {} unknowns", self.rows(), self.len()));
@@ -221,7 +240,8 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 _ => groups.push((b, vec![seed])),
             }
         }
-        let eval = |(b, seeds): &(usize, Vec<Seed>)| self.jac_columns_tangents::<P, T>(z, &g, &prep, *b, seeds);
+        let eval =
+            |(b, seeds): &(usize, Vec<Seed>)| self.jac_columns_tangents::<P, T>(z, &g, &prep, *b, seeds, controls);
         let cols: Vec<Vec<P::Scalar>> = map_items(&groups, par, eval).into_iter().flatten().collect();
         self.assemble::<P>(&tasks, &cols)
     }
@@ -235,6 +255,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         prep: &E::Prep,
         b: usize,
         seeds: &[Seed],
+        _controls: bool,
     ) -> Vec<Vec<P::Scalar>> {
         let m = Self::M;
         let inp: Vec<Fl<T, B>> = self
@@ -271,11 +292,11 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             .collect();
         let s: State<T, B> = self.block_state::<T>(b, &inp, &gu, prep);
         #[cfg(feature = "mutate")]
-        let swap = self.control == crate::control::Control::TangentOrder && seeds.len() > 1;
+        let swap = _controls && self.control == crate::control::Control::TangentOrder && seeds.len() > 1;
         #[cfg(not(feature = "mutate"))]
         let swap = false;
         #[cfg(feature = "mutate")]
-        let shift = self.control == crate::control::Control::TangentShift;
+        let shift = _controls && self.control == crate::control::Control::TangentShift;
         #[cfg(not(feature = "mutate"))]
         let shift = false;
         (0..seeds.len())
