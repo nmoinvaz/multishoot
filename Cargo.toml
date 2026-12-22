@@ -22,7 +22,7 @@ exclude = ["/.github", "/.claude", "/CLAUDE.md", "/docs", "/lean", "/scripts"]
 # parameters; 8.0.0: a quad-double's parts as an array (QD::new); 9.0.0: the double- and quad-double divides, within
 # u^2 and 2 u^4, which change the bits of every result that divides; 10.0.0: Oun's relaxed series products in block
 # squares (not used here). Version 10.3.0 provides horner_at for jet endpoints.
-multidouble = "10.4.1"
+multidouble = "10.5.0"
 # the solvers of F(z) = 0 over the Problem trait, and the argument-principle zero count; 0.3.3: NewtonReport's
 # non_finite_row, the row Shooting::locate names; 0.4.1: on multidouble 7.0.2; 0.4.2: no call of the platform's
 # libm, and the weak subspace's Ritz eigensystem from multidouble's eigh; 0.5.0: Armijo's rule, the caller's merit and
