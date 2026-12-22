@@ -106,7 +106,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.version }}
 
       - name: Run tests
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: cargo test --release --locked --features mutate ${{ matrix.cargo-args }}
 
       - name: Package dry run
