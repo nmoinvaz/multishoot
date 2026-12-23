@@ -197,6 +197,9 @@ pub enum ImplicitControl {
     /// the refinement of a crossing's position kept in its bracket tested as `lo <= next <= hi`, which no value
     /// satisfies on a backward step
     BackwardBracket,
+    /// the series of A0 in a crossing's step evaluated as it is, not scaled by a power of two: a partial sum of the
+    /// Horner evaluation overflows near the ends of the range and gives its own sign
+    RawSign,
     /// the sign of the last `form` of a state stored for the next comparison, the first one's compared
     LastSign,
     /// a pivot that is not finite at the end of a `run` read for its sign
