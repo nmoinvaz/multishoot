@@ -1131,7 +1131,19 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         let scratch = self.scratch.get_or_insert_with(|| Recursion::new(&pat, kt));
         self.src.jets(p.x, kt, &mut self.jets_prev);
         scratch.form(&self.jets_prev, p.l, p.y);
-        let a = scratch.a0_series(kt);
+        let mut a = scratch.a0_series(kt);
+        // the series scaled by the power of two of its largest coefficient, so that a Horner sum at |s| <= 1 cannot
+        // overflow and one at |s| > 1 that does has the sign of the sum: a partial sum that overflowed and cancelled
+        // later would otherwise give the sign of the overflow
+        #[cfg(feature = "mutate")]
+        let raw_sign = self.control == ImplicitControl::RawSign;
+        #[cfg(not(feature = "mutate"))]
+        let raw_sign = false;
+        let big = a.iter().map(|v| v.to_f64().abs()).fold(0.0f64, f64::max);
+        if big.is_finite() && big > 0.0 && !raw_sign {
+            let e = ilog2(big) as i64;
+            a.iter_mut().for_each(|v| *v = scale_exp(*v, -e));
+        }
         let at = |s: T| horner_t(&a, s).to_f64();
         let hs = p.hs;
         let (mut lo, mut hi) = (0.0f64, hs.to_f64());

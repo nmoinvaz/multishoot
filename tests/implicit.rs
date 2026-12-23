@@ -2342,6 +2342,40 @@ fn zero_sweep<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// Pass (the signs of a bracket's ends near the top of the range): N = 0.9 MAX (x^2 + x - 1) y'' from the zero state at 0 to
+/// 0.9 in one forced step, MAX = `f64::MAX`. A0 changes sign once, at (sqrt 5 - 1) / 2. Its series about 0 is
+/// [-0.9 MAX, 0.9 MAX, 0.9 MAX]: the Horner sum 0.9 MAX s + 0.9 MAX overflows for s > 0.11, where the sum is still finite
+/// after the last term (-0.225 MAX at s = 1/2), so the sign read from the overflow is the wrong one for s from 0.11 to
+/// 0.618. The crossing is located within bar of (sqrt 5 - 1) / 2.
+fn bracket_sign<T: TestReal>(ctl: Ctl) -> Check {
+    let m = 0.9 * f64::MAX;
+    let eq = RealEq::new(&[((0, 0, 1), &[-m, m, m])]);
+    let mut w = Walker::<T, _>::new(&eq, 0.0, [T::zero(); 3], opts::<T>(Branch::Project, 0.9));
+    #[cfg(feature = "mutate")]
+    if let Ctl::Lib(c) = ctl {
+        w.set_control(c);
+    }
+    let stepped = w.form().is_ok() && w.advance(0.9, 0.9).is_ok();
+    let out = w.run(0.9, &[]);
+    let want = (T::from_f64(5.0).sqrt() - T::one()) / T::from_f64(2.0);
+    let (located, err) = out
+        .crossings
+        .first()
+        .map_or((false, f64::NAN), |k| (k.located, (k.x - want).to_f64().abs()));
+    Check {
+        pass: stepped && out.stop == Stop::End && out.crossings.len() == 1 && located && err <= bar::<T>(),
+        detail: format!(
+            "{} {:?}: stop {:?}, {} crossings, located {}, {:.2e} from (sqrt 5 - 1) / 2",
+            T::NAME,
+            ctl,
+            out.stop,
+            out.crossings.len(),
+            located,
+            err
+        ),
+    }
+}
+
 /// the edge cases of the review of multishoot#73 that hold in every lane
 fn edges_lane<T: TestReal>() {
     let mut bad = Vec::new();
@@ -2370,6 +2404,7 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, zero_restart::<T>(Ctl::None), false);
     tally(&mut bad, zero_far_apart::<T>(Ctl::None), false);
     tally(&mut bad, zero_sweep::<T>(Ctl::None), false);
+    tally(&mut bad, bracket_sign::<T>(Ctl::None), false);
     finish(bad);
 }
 
@@ -2648,6 +2683,7 @@ mod controls {
             | ImplicitControl::SumMidpoint
             | ImplicitControl::ProductX
             | ImplicitControl::LostScale
+            | ImplicitControl::RawSign
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
             | ImplicitControl::NoFiniteEnd => [false; 6],
@@ -2748,6 +2784,7 @@ mod controls {
             (ImplicitControl::LostScale, "zero_far_apart", zero_far_apart::<T>),
             (ImplicitControl::DoubleFirst, "zero_far_apart", zero_far_apart::<T>),
             (ImplicitControl::LostScale, "zero_sweep", zero_sweep::<T>),
+            (ImplicitControl::RawSign, "bracket_sign", bracket_sign::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
             (ImplicitControl::ZeroMid, "tangent_midpoint", tangent_midpoint::<T>),
             (ImplicitControl::ZeroMid, "tangent_near_root", tangent_near_root::<T>),
