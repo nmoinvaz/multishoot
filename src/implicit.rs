@@ -14,11 +14,12 @@
 //! walk reports: a step that starts at `A0 = 0` is [`Stop::ZeroPivot`], one that starts with `|A0| <= pivot_abs` is
 //! [`Stop::Pivot`] with an estimate of the zero of A0 ([`Zero`], none where A0's series has no slope, `beta` is not
 //! a positive normal number or the zero is not a finite coordinate), and a sign change of A0 between two step starts, as
-//! the first `form` at each reads it, is a [`Crossing`]: the walk steps over it and, where A0's series in the step brackets a zero
-//! and the bracket closes, locates it (`located`), else the crossing's `x` is the step's start and not a zero. A
+//! the first `form` at each reads it, is a [`Crossing`]: the walk steps over it and, where A0's series in the step brackets
+//! a zero and the bracket closes, locates it (`located`), else the crossing's `x` is the step's start and not a zero. A
 //! crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
-//! `A0 = -x` changes sign at `x = 0`. Only a sign change between two step starts is seen: a step that passes two zeros
-//! of A0 and ends with the sign it started with reports none.
+//! `A0 = -x` changes sign at `x = 0`. Inside a step A0 is read at [`WalkOpts::step_samples`] interior points, so that a step
+//! across two zeros, ending with the sign it started with, reports both. A pair of zeros with no point between them is not
+//! seen, and one closer than `1 / (step_samples + 1)` of the step may not be.
 //!
 //! Near a double root of N in y'' use [`Branch::Project`]; `Conserve` turns the crossing into an avoided one (see [`Branch`]).
 //!
@@ -714,6 +715,10 @@ pub struct WalkOpts {
     pub pivot_abs: f64,
     /// a step whose start has `|N| / sum |terms| > drift_tol` before the correction stops the walk ([`Stop::Drift`])
     pub drift_tol: f64,
+    /// the interior points of a step at which A0 is read (in `f64`) for sign changes between step starts: with `m` points
+    /// a pair of zeros of A0 in one step is seen where a point lies between them, that is where they are more than
+    /// `1 / (m + 1)` of the step apart. 0 reads none: only a step whose start and end differ in sign has a crossing
+    pub step_samples: usize,
 }
 
 impl WalkOpts {
@@ -728,6 +733,7 @@ impl WalkOpts {
             max_steps: 1_000_000,
             pivot_abs: 0.0,
             drift_tol: f64::INFINITY,
+            step_samples: 8,
         }
     }
 }
@@ -752,10 +758,11 @@ pub enum Stop {
     NotFormed,
 }
 
-/// A sign change of A0 between two step starts, with no claim of the multiplicity of the root of N in y'' there (for
-/// `N = z^3 - x z` on `z = 0`, `A0 = -x` changes sign at the triple root `x = 0`). `x` is the zero of A0's series
-/// inside the step (`located`: the bracket of the sign change closed), else the step's start, which is not a zero. A
-/// step across two zeros of A0 changes no sign and has none. The sign of a start is the first `form`'s at it; the zero
+/// A sign change of A0 between two step starts or two of a step's interior points ([`WalkOpts::step_samples`]), with no
+/// claim of the multiplicity of the root of N in y'' there (for `N = z^3 - x z` on `z = 0`, `A0 = -x` changes sign at the
+/// triple root `x = 0`). `x` is the zero of A0's series inside the step (`located`: the bracket of the sign change closed),
+/// else the start of the bracket, which is not a zero. A step across two zeros has both, each with the step's number,
+/// where an interior point lies between them. The sign of a start is the first `form`'s at it; the zero
 /// is found in the series of the state the step left from, the last one formed (under `Branch::Project` each `form`
 /// corrects the state again), so a start formed twice can give a location from a state other than the one whose sign
 /// was read.
@@ -797,7 +804,8 @@ pub struct WalkOut<T> {
     pub stop: Stop,
     /// the state on each checkpoint passed, with the step count
     pub cps: Vec<(f64, [T; 3], usize)>,
-    /// the sign changes of A0 between step starts, in order (a step across two zeros is not seen)
+    /// the sign changes of A0 between step starts and at the interior points of each step, in order of the walk (a pair of
+    /// zeros in one step with no interior point between them is not seen)
     pub crossings: Vec<Crossing<T>>,
     /// with [`Stop::Pivot`]: the estimate of the zero of A0, if there is one (none for any other stop, including a
     /// later run's)
@@ -818,6 +826,12 @@ struct Prev<T> {
     /// the step in s
     hs: T,
     a0_sign: f64,
+    /// the interior points read for the sign of A0
+    samples: usize,
+    /// the sign changes among the start's sign and the signs of the interior points that read finite and nonzero
+    flips: usize,
+    /// the last of those signs (the start's where none is)
+    last: f64,
 }
 
 /// A walk along x of an implicit equation from the state (y, y', y'') at x0
@@ -874,6 +888,11 @@ fn horner_d<T: Scalar>(c: &[T], h: T) -> T {
         r = r * h + c[k].mulf(k as f64);
     }
     r
+}
+
+/// The i-th of `m` interior points of a step of `hs`, in steps of `hs / (m + 1)`
+fn sample_at(hs: f64, i: usize, m: usize) -> f64 {
+    hs * (i as f64 / (m + 1) as f64)
 }
 
 /// The power of two nearest r, at least 1e-300 and at most 2^1023: r from 2^1023 up, infinity included, gets 2^1023
@@ -1070,7 +1089,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         Ok(&self.rec.series)
     }
 
-    /// The crossing of the step before, if A0 (of sign `sg` here) changed sign across it: located and recorded once per step
+    /// The crossings of the step before, if A0 (of sign `sg` here) changed sign in it: located and recorded once per step
     fn check_crossing(&mut self, sg: f64) {
         #[cfg(feature = "mutate")]
         let again = self.control == ImplicitControl::RepeatCrossing;
@@ -1080,29 +1099,24 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             return;
         }
         self.checked = true;
-        if let Some(p) = &self.prev {
-            if p.a0_sign != 0.0 && sg != 0.0 && p.a0_sign != sg {
-                let c = self.locate_crossing();
-                self.crossings.push(c);
-            }
-        }
+        let found = self.crossings_before(sg);
+        self.crossings.extend(found);
     }
 
-    /// The crossing of the last accepted step when no `form` has looked at its end (the walk ended there), as a preview:
+    /// The crossings of the last accepted step when no `form` has looked at its end (the walk ended there), as a preview:
     /// A0 at the end state as it stands, with the jets about the end. The state is not projected, no step is taken and
     /// nothing is recorded, so a `form` that resumes the walk looks at the end again, after its own correction.
-    fn check_end(&mut self) -> Option<Crossing<T>> {
+    fn check_end(&mut self) -> Vec<Crossing<T>> {
         #[cfg(feature = "mutate")]
         if matches!(
             self.control,
             ImplicitControl::NoEndCrossing | ImplicitControl::NoCrossing
         ) {
-            return None;
+            return Vec::new();
         }
-        if self.checked {
-            return None;
+        if self.checked || self.prev.is_none() {
+            return Vec::new();
         }
-        let before = self.prev.as_ref()?.a0_sign;
         let kt = self.opts.plan.kt;
         self.src.jets(self.x, kt, &mut self.jets);
         let (_, _, a0) = self.eval(&self.y);
@@ -1112,29 +1126,92 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         #[cfg(not(feature = "mutate"))]
         let read_any = false;
         if !read_any && !a0.is_finite() {
-            return None;
+            return Vec::new();
         }
         let sg = sign(a0);
         #[cfg(feature = "mutate")]
         if self.control == ImplicitControl::RecordEnd {
             self.check_crossing(sg);
-            return None;
+            return Vec::new();
         }
-        (before != 0.0 && sg != 0.0 && before != sg).then(|| self.locate_crossing())
+        self.crossings_before(sg)
     }
 
-    /// The zero of A0's series in the step before, between its start and its end (A0 changes sign there)
-    fn locate_crossing(&mut self) -> Crossing<T> {
-        let p = self.prev.clone().expect("a step before");
+    /// The sign of A0 at `s` (step units) in the step about to be taken, from the series just formed, in `f64`: 0 where it
+    /// is zero or not finite
+    fn a0_sign_at(&self, s: f64) -> f64 {
+        let rec = &self.rec;
+        let horner = |c: &[T]| c.iter().rev().fold(0.0f64, |r, v| r * s + v.to_f64());
+        let kt = rec.kt;
+        let y = [
+            horner(&rec.series.c[0][..=kt]),
+            horner(&rec.series.c[1][..=kt]),
+            horner(&rec.series.c[2][..=kt]),
+        ];
+        let mut a0 = 0.0f64;
+        for (g, &(a, b, c)) in rec.pat.iter().enumerate() {
+            if c == 0 || rec.nex[g] == 0 {
+                continue;
+            }
+            let ex = horner(&rec.ex[g][..rec.nex[g]]);
+            a0 += c as f64 * ex * powi(y[0], a as u32) * powi(y[1], b as u32) * powi(y[2], (c - 1) as u32);
+        }
+        if a0.is_finite() {
+            sign(a0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The signs of A0 at the interior points of the step about to be taken: the number of changes among them and the
+    /// start's sign `cur_sign`, and the last sign
+    fn screen(&self, hs: f64) -> (usize, f64) {
+        let m = self.opts.step_samples;
+        #[cfg(feature = "mutate")]
+        let off = self.control == ImplicitControl::NoStepCrossings;
+        #[cfg(not(feature = "mutate"))]
+        let off = false;
+        let (mut flips, mut last) = (0, self.cur_sign);
+        if off || !hs.is_finite() {
+            return (flips, last);
+        }
+        for i in 1..=m {
+            let sg = self.a0_sign_at(sample_at(hs, i, m));
+            if sg != 0.0 {
+                flips += usize::from(last != 0.0 && sg != last);
+                last = sg;
+            }
+        }
+        (flips, last)
+    }
+
+    /// The crossings in the step before, given the sign `sg` of A0 at its end. One sign change between the start's sign,
+    /// the signs of the interior points and `sg` is one crossing, located in the whole step; two or more are located
+    /// each between the neighbors of opposite sign, by the signs of the series of A0 in the step.
+    fn crossings_before(&mut self, sg: f64) -> Vec<Crossing<T>> {
+        let Some(p) = self.prev.clone() else {
+            return Vec::new();
+        };
+        if p.flips + usize::from(p.last != 0.0 && sg != 0.0 && p.last != sg) >= 2 {
+            return self.locate_each(&p, sg);
+        }
+        if p.a0_sign != 0.0 && sg != 0.0 && p.a0_sign != sg {
+            let a = self.step_series(&p);
+            return vec![self.locate_in(&a, &p, T::zero(), p.hs)];
+        }
+        Vec::new()
+    }
+
+    /// A0's series in the step `p`, formed again from its start, scaled by the power of two of its largest coefficient so
+    /// that a Horner sum at |s| <= 1 cannot overflow and one at |s| > 1 that does has the sign of the sum: a partial sum
+    /// that overflowed and cancelled later would otherwise give the sign of the overflow
+    fn step_series(&mut self, p: &Prev<T>) -> Vec<T> {
         let kt = self.opts.plan.kt;
         let pat = self.rec.pat.clone();
         let scratch = self.scratch.get_or_insert_with(|| Recursion::new(&pat, kt));
         self.src.jets(p.x, kt, &mut self.jets_prev);
         scratch.form(&self.jets_prev, p.l, p.y);
         let mut a = scratch.a0_series(kt);
-        // the series scaled by the power of two of its largest coefficient, so that a Horner sum at |s| <= 1 cannot
-        // overflow and one at |s| > 1 that does has the sign of the sum: a partial sum that overflowed and cancelled
-        // later would otherwise give the sign of the overflow
         #[cfg(feature = "mutate")]
         let raw_sign = self.control == ImplicitControl::RawSign;
         #[cfg(not(feature = "mutate"))]
@@ -1144,18 +1221,52 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             let e = ilog2(big) as i64;
             a.iter_mut().for_each(|v| *v = scale_exp(*v, -e));
         }
-        let at = |s: T| horner_t(&a, s).to_f64();
-        let hs = p.hs;
-        let (mut lo, mut hi) = (0.0f64, hs.to_f64());
-        let s_lo = sign(at(T::zero()));
-        let bracketed = s_lo != 0.0 && sign(at(hs)) == -s_lo && hi.is_finite();
+        a
+    }
+
+    /// Each sign change of A0's series in the step `p` between the start (sign `p.a0_sign`), the interior points and the
+    /// end (sign `sg`), points whose sign does not read as nonzero left out: one crossing per pair of neighbors of opposite
+    /// sign, in the order of the walk
+    fn locate_each(&mut self, p: &Prev<T>, sg: f64) -> Vec<Crossing<T>> {
+        let a = self.step_series(p);
+        let hs = p.hs.to_f64();
+        let mut pts = vec![(T::zero(), p.a0_sign)];
+        for i in 1..=p.samples {
+            let s = T::from_f64(sample_at(hs, i, p.samples));
+            pts.push((s, sign(horner_t(&a, s).to_f64())));
+        }
+        pts.push((p.hs, sg));
+        pts.retain(|q| q.1 != 0.0);
+        let mut found = Vec::new();
+        for w in pts.windows(2) {
+            if w[0].1 != w[1].1 {
+                found.push(self.locate_in(&a, p, w[0].0, w[1].0));
+            }
+        }
+        found
+    }
+
+    /// The zero of A0's series `a` in the step `p` between `lo_t` and `hi_t` (steps in s), where A0 changes sign. Not
+    /// located, with `x` at `lo_t`, where the signs of the series at the two ends do not bracket a zero or the bisection does
+    /// not close
+    fn locate_in(&self, a: &[T], p: &Prev<T>, lo_t: T, hi_t: T) -> Crossing<T> {
+        let at = |s: T| horner_t(a, s).to_f64();
+        let (mut lo, mut hi) = (lo_t.to_f64(), hi_t.to_f64());
+        let s_lo = sign(at(lo_t));
+        let bracketed = s_lo != 0.0 && sign(at(hi_t)) == -s_lo && lo.is_finite() && hi.is_finite();
         let step = self.steps;
+        let start = if lo == 0.0 {
+            T::from_f64(p.x)
+        } else {
+            T::from_f64(p.x) + lo_t.mulf(p.l)
+        };
+        let unlocated = |step| Crossing {
+            x: start,
+            step,
+            located: false,
+        };
         if !bracketed {
-            return Crossing {
-                x: T::from_f64(p.x),
-                step,
-                located: false,
-            };
+            return unlocated(step);
         }
         // bisect until the bracket is two neighboring floats, however long the step: a bracket that has not closed is
         // not a location
@@ -1168,11 +1279,6 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         );
         #[cfg(not(feature = "mutate"))]
         let (open, sum_mid, zero_hi, backward_old) = (false, false, false, false);
-        let unlocated = |step| Crossing {
-            x: T::from_f64(p.x),
-            step,
-            located: false,
-        };
         let mut closed = open;
         for _ in 0..(if open { 80 } else { 2200 }) {
             let mid = if sum_mid { 0.5 * (lo + hi) } else { lo.midpoint(hi) };
@@ -1207,11 +1313,11 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         }
         let mut s = T::from_f64(lo.midpoint(hi));
         for _ in 0..6 {
-            let d = horner_d(&a, s);
+            let d = horner_d(a, s);
             if d.to_f64() == 0.0 {
                 break;
             }
-            let next = s - horner_t(&a, s) / d;
+            let next = s - horner_t(a, s) / d;
             // the refinement stays in the bracket, which runs from `lo` to `hi` whichever is the greater
             let n = next.to_f64();
             let within = if backward_old {
@@ -1428,12 +1534,16 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         if ns.iter().any(|v| !v.to_f64().is_finite()) {
             return Err(Stop::NonFinite);
         }
+        let (flips, last) = self.screen(hd.to_f64());
         self.prev = Some(Prev {
             x: self.x,
             y: self.y,
             l: self.l,
             hs: hd,
             a0_sign: self.cur_sign,
+            samples: self.opts.step_samples,
+            flips,
+            last,
         });
         self.y = ns;
         self.x = xn;
