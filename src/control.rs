@@ -185,6 +185,9 @@ pub enum ImplicitControl {
     ProductFirst,
     /// the coordinate of the zero estimate formed as x + s l with the product s l whole, which overflows
     ProductX,
+    /// the displacement of the zero estimate formed as the quotient `beta a0 / a1` in step units and then times `l`,
+    /// which underflows or overflows where the product is an `f64`
+    LostScale,
     /// the bracket of a crossing bisected 80 times and called located whether or not it has closed
     OpenBracket,
     /// a midpoint of the bracket of a crossing that evaluates to exactly zero put on the far side of the bracket

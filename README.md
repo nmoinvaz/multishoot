@@ -133,7 +133,8 @@ changes sign at `x = 0`. A step that passes two zeros of `A0` and ends with the 
 step that starts with `|A0| <= pivot_abs` stops the walk with an estimate of the zero, `x* = x - beta A0 / A0'` with
 `beta = 1 / (1 - A0 A0'' / A0'^2)`: exact for `A0 ~ c |x* - x|^beta`, an estimate otherwise. There is none
 (`WalkOut::zero` is `None`) where the series of `A0` has no slope, a constant pivot below `pivot_abs` for one, where
-`beta` is not positive, or where the zero is not a finite coordinate.
+`beta` is not a positive normal number, or where the zero is not a finite coordinate; the estimate does not depend on the range
+of `a0 / a1` or of the step's scale, and is right to the lane's precision or absent.
 
 Near a double root of N in y'' use `Project`. `Conserve` keeps N at its start value, a rounding eps and not 0, and for
 N = eps a double root is two roots: the crossing becomes an avoided crossing, the Taylor series about a point at
