@@ -148,6 +148,8 @@ pub enum ImplicitControl {
     NoPivotCheck,
     /// the sign change of A0 between two step starts not looked for
     NoCrossing,
+    /// the interior points of a step not read for sign changes of A0: a step across two zeros has none
+    NoStepCrossings,
     /// the zero of A0 estimated with the exponent 1/2 fixed
     ExponentHalf,
     /// `pivot_abs` ignored

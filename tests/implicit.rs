@@ -2376,6 +2376,59 @@ fn bracket_sign<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// Pass (several sign changes of A0 in one step): on the branch z = 0 of N = z (z - p(x)), A0 = dN/dz = -p(x), and a
+/// walk with no coefficient to plan by takes one step over the whole interval. The crossings are the zeros of p, each
+/// located within bar of its exact value, all in step 1, in the order of the walk, and the walk ends with `Stop::End`:
+/// - p = x^2 - 1 from -2 to 2: -1 and 1 (A0 = -3 at both ends, so no sign differs between the step starts);
+/// - the same from 2 to -2: 1 and -1;
+/// - p = x^3 - x from -2 to 2: -1, 0 and 1 (A0 = 6 and -6 at the ends: the three zeros are all in one step);
+/// - p = x^2 + 1 from -2 to 2: none;
+/// - p = (x - 1)^2 from -1 to 2: none (a tangent zero with an interior point exactly on it, where A0 reads 0 and has no sign).
+fn step_crossings<T: TestReal>(ctl: Ctl) -> Check {
+    let cases: [(&[i64], f64, f64, &[f64]); 5] = [
+        (&[-1, 0, 1], -2.0, 2.0, &[-1.0, 1.0]),
+        (&[-1, 0, 1], 2.0, -2.0, &[1.0, -1.0]),
+        (&[0, -1, 0, 1], -2.0, 2.0, &[-1.0, 0.0, 1.0]),
+        (&[1, 0, 1], -2.0, 2.0, &[]),
+        (&[1, -2, 1], -1.0, 2.0, &[]),
+    ];
+    let (mut pass, mut detail) = (true, String::new());
+    for (p, x0, x1, want) in cases {
+        let neg: Vec<i64> = p.iter().map(|c| -c).collect();
+        let eq = PolyEq::new(&[((0, 0, 2), &[1]), ((0, 0, 1), &neg)]);
+        let mut w = Walker::<T, _>::new(&eq, x0, [T::zero(); 3], opts::<T>(Branch::Project, 1e300));
+        #[cfg(feature = "mutate")]
+        if let Ctl::Lib(c) = ctl {
+            w.set_control(c);
+        }
+        let out = w.run(x1, &[]);
+        let errs: Vec<f64> = out
+            .crossings
+            .iter()
+            .zip(want)
+            .map(|(k, &e)| (k.x - T::from_f64(e)).to_f64().abs())
+            .collect();
+        let ok = out.stop == Stop::End
+            && out.steps == 1
+            && out.crossings.len() == want.len()
+            && out.crossings.iter().all(|k| k.located && k.step == 1)
+            && errs.iter().all(|&e| e <= bar::<T>());
+        pass &= ok;
+        detail += &format!(
+            " [{x0} to {x1}: {} crossings of {} at {:?}, {} steps, {}]",
+            out.crossings.len(),
+            want.len(),
+            out.crossings.iter().map(|k| k.x.to_f64()).collect::<Vec<_>>(),
+            out.steps,
+            if ok { "met" } else { "not met" }
+        );
+    }
+    Check {
+        pass,
+        detail: format!("{} {:?}:{detail}", T::NAME, ctl),
+    }
+}
+
 /// the edge cases of the review of multishoot#73 that hold in every lane
 fn edges_lane<T: TestReal>() {
     let mut bad = Vec::new();
@@ -2405,6 +2458,7 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, zero_far_apart::<T>(Ctl::None), false);
     tally(&mut bad, zero_sweep::<T>(Ctl::None), false);
     tally(&mut bad, bracket_sign::<T>(Ctl::None), false);
+    tally(&mut bad, step_crossings::<T>(Ctl::None), false);
     finish(bad);
 }
 
@@ -2684,6 +2738,7 @@ mod controls {
             | ImplicitControl::ProductX
             | ImplicitControl::LostScale
             | ImplicitControl::RawSign
+            | ImplicitControl::NoStepCrossings
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
             | ImplicitControl::NoFiniteEnd => [false; 6],
@@ -2785,6 +2840,7 @@ mod controls {
             (ImplicitControl::DoubleFirst, "zero_far_apart", zero_far_apart::<T>),
             (ImplicitControl::LostScale, "zero_sweep", zero_sweep::<T>),
             (ImplicitControl::RawSign, "bracket_sign", bracket_sign::<T>),
+            (ImplicitControl::NoStepCrossings, "step_crossings", step_crossings::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
             (ImplicitControl::ZeroMid, "tangent_midpoint", tangent_midpoint::<T>),
             (ImplicitControl::ZeroMid, "tangent_near_root", tangent_near_root::<T>),

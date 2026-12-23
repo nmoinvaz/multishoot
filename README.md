@@ -121,16 +121,20 @@ and, at each step's start, the Taylor coefficients of every A_g (`Coefficients`)
 | `implicit::Recursion` | the Taylor series of one step: order k of N set to zero and solved for `y''_k`, one division by `A0 = dN/dy''` per step |
 | `implicit::Walker`, `WalkOpts`, `WalkOut` | a walk by the planner's rule (`taylor::step_from_norms`) with checkpoints, `form`, `planned` and `advance` for a caller that watches each step |
 | `implicit::Branch` | `Project`: one Newton correction of y'' at each step's start; `Conserve`: none, N stays at its start value |
-| `Stop::ZeroPivot`, `Stop::Pivot`, `WalkOut::zero`, `WalkOut::crossings` | where `A0` vanishes: a step that starts at `A0 = 0`, one that starts with `\|A0\| <= pivot_abs` and the estimate of the zero, when there is one, the sign changes of `A0` between step starts that the walk steps over (crossings, each placed at the zero of `A0`'s series in the step when that series brackets one) |
+| `Stop::ZeroPivot`, `Stop::Pivot`, `WalkOut::zero`, `WalkOut::crossings` | where `A0` vanishes: a step that starts at `A0 = 0`, one that starts with `\|A0\| <= pivot_abs` and the estimate of the zero, when there is one, the sign changes of `A0` between step starts and at the interior points of a step that the walk steps over (crossings, each placed at the zero of `A0`'s series in the step when that series brackets one) |
 | `implicit::taylor_shift` | the jet of a polynomial in x about x0 in the scalar's precision |
 
 The branch is chosen once, by the data, and carried; no root is picked by its order among the roots. Two branches can be
 confused only where roots meet, where `A0 = 0`. A sign change of `A0` between two step starts, as the first `form` at
 each reads it, is a crossing: the walk steps over it and, where the series of `A0` in the step brackets a zero and the
-bracket closes, locates it (`Crossing::located`); otherwise `Crossing::x` is the step's start and not a zero. A crossing
-says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`, `A0 = -x`
-changes sign at `x = 0`. A step that passes two zeros of `A0` and ends with the sign it started with reports none. A
-step that starts with `|A0| <= pivot_abs` stops the walk with an estimate of the zero, `x* = x - beta A0 / A0'` with
+bracket closes, locates it (`Crossing::located`); otherwise `Crossing::x` is the start of the bracket and not a zero. A
+crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
+`A0 = -x` changes sign at `x = 0`. `A0` is also read at `WalkOpts::step_samples` interior points of each step (8 by
+default, 0 for none), so a step that passes two zeros of `A0` and ends with the sign it started with reports both, each
+located in the bracket between neighboring points of opposite sign. A pair of zeros with no point between them is not
+seen, and one closer than `1 / (step_samples + 1)` of the step may not be. The reading costs +11% of an `f64` step's time with 8 points,
++1.6% in double-double and nothing measurable in quad-double. A step that starts with `|A0| <= pivot_abs` stops the walk
+with an estimate of the zero, `x* = x - beta A0 / A0'` with
 `beta = 1 / (1 - A0 A0'' / A0'^2)`: exact for `A0 ~ c |x* - x|^beta`, an estimate otherwise. There is none
 (`WalkOut::zero` is `None`) where the series of `A0` has no slope, a constant pivot below `pivot_abs` for one, where
 `beta` is not a positive normal number, or where the zero is not a finite coordinate; the estimate does not depend on the range
