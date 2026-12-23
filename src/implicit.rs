@@ -1186,13 +1186,15 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     }
 
     /// The crossings in the step before, given the sign `sg` of A0 at its end. One sign change between the start's sign,
-    /// the signs of the interior points and `sg` is one crossing, located in the whole step; two or more are located
-    /// each between the neighbors of opposite sign, by the signs of the series of A0 in the step.
+    /// the signs of the interior points and `sg` is one crossing, located in the whole step; two or more, or one among the
+    /// interior points of a step whose end reads zero, are located each between the neighbors of opposite sign, by the
+    /// signs of the series of A0 in the step.
     fn crossings_before(&mut self, sg: f64) -> Vec<Crossing<T>> {
         let Some(p) = self.prev.clone() else {
             return Vec::new();
         };
-        if p.flips + usize::from(p.last != 0.0 && sg != 0.0 && p.last != sg) >= 2 {
+        let at_end = usize::from(p.last != 0.0 && sg != 0.0 && p.last != sg);
+        if p.flips + at_end >= 2 || (p.flips >= 1 && sg == 0.0) {
             return self.locate_each(&p, sg);
         }
         if p.a0_sign != 0.0 && sg != 0.0 && p.a0_sign != sg {

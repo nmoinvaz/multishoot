@@ -2383,14 +2383,17 @@ fn bracket_sign<T: TestReal>(ctl: Ctl) -> Check {
 /// - the same from 2 to -2: 1 and -1;
 /// - p = x^3 - x from -2 to 2: -1, 0 and 1 (A0 = 6 and -6 at the ends: the three zeros are all in one step);
 /// - p = x^2 + 1 from -2 to 2: none;
-/// - p = (x - 1)^2 from -1 to 2: none (a tangent zero with an interior point exactly on it, where A0 reads 0 and has no sign).
+/// - p = (x - 1)^2 from -1 to 2: none (a tangent zero with an interior point exactly on it, where A0 reads 0 and has no sign);
+/// - p = x^2 - 1 from -2 to 1: -1 (one change among the interior points, and A0 = 0 exactly at the end, so the end has no
+///   sign to compare).
 fn step_crossings<T: TestReal>(ctl: Ctl) -> Check {
-    let cases: [(&[i64], f64, f64, &[f64]); 5] = [
+    let cases: [(&[i64], f64, f64, &[f64]); 6] = [
         (&[-1, 0, 1], -2.0, 2.0, &[-1.0, 1.0]),
         (&[-1, 0, 1], 2.0, -2.0, &[1.0, -1.0]),
         (&[0, -1, 0, 1], -2.0, 2.0, &[-1.0, 0.0, 1.0]),
         (&[1, 0, 1], -2.0, 2.0, &[]),
         (&[1, -2, 1], -1.0, 2.0, &[]),
+        (&[-1, 0, 1], -2.0, 1.0, &[-1.0]),
     ];
     let (mut pass, mut detail) = (true, String::new());
     for (p, x0, x1, want) in cases {
