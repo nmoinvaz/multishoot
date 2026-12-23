@@ -1206,7 +1206,9 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
 
     /// A0's series in the step `p`, formed again from its start, scaled by the power of two of its largest coefficient so
     /// that a Horner sum at |s| <= 1 cannot overflow and one at |s| > 1 that does has the sign of the sum: a partial sum
-    /// that overflowed and cancelled later would otherwise give the sign of the overflow
+    /// that overflowed and cancelled later would otherwise give the sign of the overflow. Where the coefficients span more
+    /// than 510 binades the power is lowered so that the smallest nonzero one keeps every part in range, but never so far
+    /// that the largest passes 2^1000; only a span past 1510 binades still loses the smallest.
     fn step_series(&mut self, p: &Prev<T>) -> Vec<T> {
         let kt = self.opts.plan.kt;
         let pat = self.rec.pat.clone();
@@ -1215,12 +1217,24 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         scratch.form(&self.jets_prev, p.l, p.y);
         let mut a = scratch.a0_series(kt);
         #[cfg(feature = "mutate")]
-        let raw_sign = self.control == ImplicitControl::RawSign;
+        let (raw_sign, to_largest) = (
+            self.control == ImplicitControl::RawSign,
+            self.control == ImplicitControl::ScaleToLargest,
+        );
         #[cfg(not(feature = "mutate"))]
-        let raw_sign = false;
-        let big = a.iter().map(|v| v.to_f64().abs()).fold(0.0f64, f64::max);
+        let (raw_sign, to_largest) = (false, false);
+        let (big, small) = a
+            .iter()
+            .map(|v| v.to_f64().abs())
+            .filter(|&v| v > 0.0)
+            .fold((0.0f64, f64::INFINITY), |(b, s), v| (b.max(v), s.min(v)));
         if big.is_finite() && big > 0.0 && !raw_sign {
-            let e = ilog2(big) as i64;
+            let top = ilog2(big) as i64;
+            let e = if to_largest {
+                top
+            } else {
+                top.min(ilog2(small) as i64 + 510).max(top - 1000)
+            };
             a.iter_mut().for_each(|v| *v = scale_exp(*v, -e));
         }
         a

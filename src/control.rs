@@ -202,6 +202,9 @@ pub enum ImplicitControl {
     /// the series of A0 in a crossing's step evaluated as it is, not scaled by a power of two: a partial sum of the
     /// Horner evaluation overflows near the ends of the range and gives its own sign
     RawSign,
+    /// the series of A0 in a crossing's step scaled by the power of two of its largest coefficient alone: a coefficient
+    /// more than 2^1074 below it flushes to zero
+    ScaleToLargest,
     /// the sign of the last `form` of a state stored for the next comparison, the first one's compared
     LastSign,
     /// a pivot that is not finite at the end of a `run` read for its sign

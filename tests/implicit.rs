@@ -2376,6 +2376,38 @@ fn bracket_sign<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// Pass (a small coefficient kept by the scaling of a bracket's series): N = (2^-1000 - 2^100 x^2) y'' from the zero state
+/// at 0 to 1 in one forced step. A0 changes sign once, at 2^-550. Its series about 0 is [2^-1000, 0, -2^100]: scaled by the
+/// power of two of its largest coefficient alone, the constant 2^-1100 flushes to zero and the bracket's start has no sign.
+/// The crossing is located within bar of 2^-550, relative to it.
+fn small_coeff_sign<T: TestReal>(ctl: Ctl) -> Check {
+    let (c0, c2) = (2f64.powi(-1000), -(2f64.powi(100)));
+    let eq = RealEq::new(&[((0, 0, 1), &[c0, 0.0, c2])]);
+    let mut w = Walker::<T, _>::new(&eq, 0.0, [T::zero(); 3], opts::<T>(Branch::Project, 1.0));
+    #[cfg(feature = "mutate")]
+    if let Ctl::Lib(c) = ctl {
+        w.set_control(c);
+    }
+    let stepped = w.form().is_ok() && w.advance(1.0, 1.0).is_ok();
+    let out = w.run(1.0, &[]);
+    let want = 2f64.powi(-550);
+    let (located, rel) = out.crossings.first().map_or((false, f64::NAN), |k| {
+        (k.located, ((k.x - T::from_f64(want)).to_f64() / want).abs())
+    });
+    Check {
+        pass: stepped && out.stop == Stop::End && out.crossings.len() == 1 && located && rel <= bar::<T>(),
+        detail: format!(
+            "{} {:?}: stop {:?}, {} crossings, located {}, {:.2e} from 2^-550 relative",
+            T::NAME,
+            ctl,
+            out.stop,
+            out.crossings.len(),
+            located,
+            rel
+        ),
+    }
+}
+
 /// Pass (several sign changes of A0 in one step): on the branch z = 0 of N = z (z - p(x)), A0 = dN/dz = -p(x), and a
 /// walk with no coefficient to plan by takes one step over the whole interval. The crossings are the zeros of p, each
 /// located within bar of its exact value, all in step 1, in the order of the walk, and the walk ends with `Stop::End`:
@@ -2461,6 +2493,7 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, zero_far_apart::<T>(Ctl::None), false);
     tally(&mut bad, zero_sweep::<T>(Ctl::None), false);
     tally(&mut bad, bracket_sign::<T>(Ctl::None), false);
+    tally(&mut bad, small_coeff_sign::<T>(Ctl::None), false);
     tally(&mut bad, step_crossings::<T>(Ctl::None), false);
     finish(bad);
 }
@@ -2741,6 +2774,7 @@ mod controls {
             | ImplicitControl::ProductX
             | ImplicitControl::LostScale
             | ImplicitControl::RawSign
+            | ImplicitControl::ScaleToLargest
             | ImplicitControl::NoStepCrossings
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
@@ -2843,6 +2877,11 @@ mod controls {
             (ImplicitControl::DoubleFirst, "zero_far_apart", zero_far_apart::<T>),
             (ImplicitControl::LostScale, "zero_sweep", zero_sweep::<T>),
             (ImplicitControl::RawSign, "bracket_sign", bracket_sign::<T>),
+            (
+                ImplicitControl::ScaleToLargest,
+                "small_coeff_sign",
+                small_coeff_sign::<T>,
+            ),
             (ImplicitControl::NoStepCrossings, "step_crossings", step_crossings::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
             (ImplicitControl::ZeroMid, "tangent_midpoint", tangent_midpoint::<T>),
