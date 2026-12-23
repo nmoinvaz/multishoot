@@ -13,8 +13,8 @@
 //! [`Branch::Conserve`] none. Two branches can be confused only where roots meet, which is where `A0 = 0`, and there the
 //! walk reports: a step that starts at `A0 = 0` is [`Stop::ZeroPivot`], one that starts with `|A0| <= pivot_abs` is
 //! [`Stop::Pivot`] with an estimate of the zero of A0 ([`Zero`], none where A0's series has no slope, `beta` is not
-//! positive or the zero is not a finite coordinate), and a sign change of A0 between two step starts, as the first
-//! `form` at each reads it, is a [`Crossing`]: the walk steps over it and, where A0's series in the step brackets a zero
+//! a positive normal number or the zero is not a finite coordinate), and a sign change of A0 between two step starts, as
+//! the first `form` at each reads it, is a [`Crossing`]: the walk steps over it and, where A0's series in the step brackets a zero
 //! and the bracket closes, locates it (`located`), else the crossing's `x` is the step's start and not a zero. A
 //! crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
 //! `A0 = -x` changes sign at `x = 0`. Only a sign change between two step starts is seen: a step that passes two zeros
@@ -282,6 +282,33 @@ fn mul_pow<T: Scalar>(x: T, base: f64, n: usize) -> T {
     } else {
         mul_pow(mul_pow(x, base, n / 2), base, n - n / 2)
     }
+}
+
+/// `v 2^e`, in pieces that stay in range where the product does
+fn scale_exp<T: Scalar>(v: T, e: i64) -> T {
+    match e {
+        0 => v,
+        1.. => mul_pow(v, 2.0, e as usize),
+        _ => mul_pow(v, 0.5, e.unsigned_abs() as usize),
+    }
+}
+
+/// `v` without the power of two of its leading part: `(n, e)` with `v = n 2^e` and `|n|` in [1, 2), exactly. A zero or a
+/// leading part that is not finite is returned as it is, with `e = 0`.
+fn unit_scale<T: Real>(v: T) -> (T, i32) {
+    let a = v.to_f64().abs();
+    if a == 0.0 || !a.is_finite() {
+        return (v, 0);
+    }
+    let e = ilog2(a);
+    (scale_exp(v, -(e as i64)), e)
+}
+
+/// `2 a0 a2 / a1^2` formed as the product of two quotients of significands and a power of two, in range wherever the
+/// result is
+fn quotient_rho<T: Real>(a0: T, a1: T, a2: T) -> T {
+    let ((n0, e0), (n1, e1), (n2, e2)) = (unit_scale(a0), unit_scale(a1), unit_scale(a2));
+    scale_exp(((n0 / n1) * (n2 / n1)).mulf(2.0), (e0 + e2 - 2 * e1) as i64)
 }
 
 /// The series of one step: the fields in `s = (x - x0) / l` to order kt, and `A0 = dN/dy''` at order 0
@@ -743,7 +770,8 @@ pub struct Crossing<T> {
 /// An estimate of the zero of A0 from its first three Taylor coefficients: for `A0 ~ c |x* - x|^beta`,
 /// `beta = 1 / (1 - rho)` with `rho = A0 A0'' / A0'^2`, and `x* = x - beta A0 / A0'`. Exact for a pure power; an
 /// estimate otherwise, whose error is the departure of A0 from a power. None where A0's series has no slope (a constant
-/// pivot), `beta` is not positive or the zero is not a finite coordinate.
+/// pivot), `beta` is not a positive normal number or the zero is not a finite coordinate. The quotient `a0 / a1` is
+/// formed with its powers of two apart, so the estimate is returned wherever the zero is a coordinate.
 #[derive(Clone, Debug)]
 pub struct Zero<T> {
     pub x: T,
@@ -1215,15 +1243,13 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         let normal = |v: T| v.to_f64().abs() >= f64::MIN_POSITIVE;
         let (num, den) = ((s0 * s2).mulf(2.0), s1 * s1);
         #[cfg(feature = "mutate")]
-        let (scaled_quad, double_first, product_first, any_zero, product_x) = (
+        let (scaled_quad, double_first, any_zero) = (
             self.control == ImplicitControl::ScaledQuad,
             self.control == ImplicitControl::DoubleFirst,
-            self.control == ImplicitControl::ProductFirst,
             self.control == ImplicitControl::NoFiniteZero,
-            self.control == ImplicitControl::ProductX,
         );
         #[cfg(not(feature = "mutate"))]
-        let (scaled_quad, double_first, product_first, any_zero, product_x) = (false, false, false, false, false);
+        let (scaled_quad, double_first, any_zero) = (false, false, false);
         let no_quad = if scaled_quad {
             s2.to_f64() == 0.0
         } else {
@@ -1237,7 +1263,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         } else if double_first {
             (a[0] / a[1]).mulf(2.0) * (a[2] / a[1])
         } else {
-            ((a[0] / a[1]) * (a[2] / a[1])).mulf(2.0)
+            quotient_rho(a[0], a[1], a[2])
         };
         #[cfg(feature = "mutate")]
         if self.control == ImplicitControl::PlainRho {
@@ -1250,10 +1276,55 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             beta = T::from_f64(0.5);
         }
         let b = beta.to_f64();
-        if !(b.is_finite() && b > 0.0) {
+        if !(b.is_finite() && b >= f64::MIN_POSITIVE) {
             return None;
         }
-        // beta a0 / a1, as beta (a0 / a1) where the product beta a0 is not a normal `f64` (it overflows or underflows)
+        #[cfg(feature = "mutate")]
+        let x = match self.control {
+            ImplicitControl::ProductFirst | ImplicitControl::ProductX | ImplicitControl::LostScale => {
+                self.legacy_zero_x(beta, &a)
+            }
+            _ => self.zero_x(beta, &a),
+        };
+        #[cfg(not(feature = "mutate"))]
+        let x = self.zero_x(beta, &a);
+        if !any_zero && !x.to_f64().is_finite() {
+            return None;
+        }
+        Some(Zero { x, beta: b })
+    }
+
+    /// `x - beta a0 l / a1`, the zero in x, from the series of A0 about the step's start. The three factors and `l` are taken
+    /// apart into a significand and a power of two, so that the quotient and the power are formed separately and the
+    /// displacement is as small as its own value, not as the quotient `a0 / a1` in step units, which is out of range where
+    /// `a0` and `a1` are more than 2^1000 apart. The power is applied in pieces; where the displacement alone is not an
+    /// `f64`, the two halves of the sum are, so a finite coordinate is not lost to the product.
+    fn zero_x(&self, beta: T, a: &[T]) -> T {
+        let (nb, eb) = unit_scale(beta);
+        let (n0, e0) = unit_scale(a[0]);
+        let (n1, e1) = unit_scale(a[1]);
+        let el = ilog2(self.l);
+        let lam = self.l / pow2(el);
+        let q = -((nb * n0) / n1);
+        let q = if lam == 1.0 { q } else { q.mulf(lam) };
+        let e = (eb + e0 - e1 + el) as i64;
+        let step = scale_exp(q, e);
+        if step.to_f64().is_finite() {
+            T::from_f64(self.x) + step
+        } else {
+            (T::from_f64(self.x).mulf(0.5) + scale_exp(q, e - 1)).mulf(2.0)
+        }
+    }
+
+    /// [`Walker::zero_x`] as it was before the scale was carried (feature `mutate`): `s = -beta a0 / a1` in step units, times
+    /// `l`. `ProductFirst` forms `beta a0` first, which overflows or underflows; `ProductX` forms `x + s l` with the product
+    /// whole, which overflows; `LostScale` is the rest of it, a quotient in step units that is out of range where `s l` is not.
+    #[cfg(feature = "mutate")]
+    fn legacy_zero_x(&self, beta: T, a: &[T]) -> T {
+        let (product_first, product_x) = (
+            self.control == ImplicitControl::ProductFirst,
+            self.control == ImplicitControl::ProductX,
+        );
         let top = beta * a[0];
         let t = top.to_f64().abs();
         let s = if product_first || (t.is_finite() && t >= f64::MIN_POSITIVE) {
@@ -1261,17 +1332,12 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         } else {
             -(beta * (a[0] / a[1]))
         };
-        // x + s l, with the two halves of the sum where the product s l is not an `f64`
         let step = s.mulf(self.l);
-        let x = if product_x || step.to_f64().is_finite() {
+        if product_x || step.to_f64().is_finite() {
             T::from_f64(self.x) + step
         } else {
             (T::from_f64(self.x).mulf(0.5) + s.mulf(0.5 * self.l)).mulf(2.0)
-        };
-        if !any_zero && !x.to_f64().is_finite() {
-            return None;
         }
-        Some(Zero { x, beta: b })
     }
 
     /// The planner's step in x from the series just formed: [`step_from_norms`] on the largest coefficient of orders kt - 1

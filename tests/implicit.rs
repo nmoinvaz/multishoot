@@ -2195,6 +2195,153 @@ fn two_samples<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// `v 2^e` for |e| <= 2046, in two pieces that are each an `f64`
+fn scale2<T: TestReal>(v: T, e: i32) -> T {
+    v.mulf(pow2(e / 2)).mulf(pow2(e - e / 2))
+}
+
+/// N = A(x) y'' with `A(h) = p0 + p1 h + p2 h^2` about x = 0 and the constant `f64::MAX` about any other point: a walk
+/// that steps onto 0 from -2^k has the scale 2^k there, and `pivot_abs` of `f64::MAX / 2` stops it at 0 only
+struct LocalEq {
+    p: [f64; 3],
+}
+
+impl<T: Scalar> Coefficients<T> for LocalEq {
+    fn pattern(&self) -> Vec<Mono> {
+        vec![(0, 0, 1)]
+    }
+    fn jets(&self, x0: f64, _kt: usize, out: &mut Jets<T>) {
+        if x0 == 0.0 {
+            for (c, &p) in out.ent[0].c.iter_mut().zip(&self.p) {
+                *c = T::from_f64(p);
+            }
+            out.ent[0].n = 3;
+        } else {
+            out.ent[0].c[0] = T::from_f64(f64::MAX);
+            out.ent[0].n = 1;
+        }
+    }
+}
+
+/// The stop and the estimate of the zero of `LocalEq { p }` at 0 after a step of 2^k from -2^k (the step the first
+/// `form` plans is replaced by 2^k, so the series about 0 has the scale 2^k)
+fn zero_after_step<T: TestReal>(p: [f64; 3], k: i32, ctl: Ctl) -> (bool, Stop, Option<(T, f64)>) {
+    let eq = LocalEq { p };
+    let mut o = opts::<T>(Branch::Project, 1.0);
+    o.pivot_abs = f64::MAX / 2.0;
+    o.tiny = 0.0;
+    let mut w = Walker::<T, _>::new(&eq, -pow2(k), [T::zero(); 3], o);
+    #[cfg(feature = "mutate")]
+    if let Ctl::Lib(c) = ctl {
+        w.set_control(c);
+    }
+    let stepped = w.form().is_ok() && w.advance(pow2(k), 0.0).is_ok();
+    let out = w.run(1.0, &[]);
+    let _ = ctl;
+    (stepped, out.stop, out.zero.map(|z| (z.x, z.beta)))
+}
+
+/// Pass (open thread of multishoot#73, the scale after the displacement rounds): N = (2^-1000 + x) y'' walked from -2^100
+/// to 0 in one step has the scale 2^100 at 0 and the pivot 2^-1000, with slope 1: A0's series in the step is
+/// 2^-1000 + 2^100 s, and the walk stops there with `Stop::Pivot` and the estimate x = -2^-1000 (beta = 1). The
+/// quotient a0 / a1 in step units is 2^-1100, which is not an `f64`, though the displacement is: the estimate is within
+/// bar of it (relative; the lane's parts below 2^-1074 are not representable, so also within 2^-1070).
+fn zero_restart<T: TestReal>(ctl: Ctl) -> Check {
+    let (stepped, stop, z) = zero_after_step::<T>([pow2(-1000), 1.0, 0.0], 100, ctl);
+    let want = -pow2(-1000);
+    let (err, beta) = z.map_or((f64::NAN, f64::NAN), |(x, b)| ((x.to_f64() - want).abs(), b));
+    Check {
+        pass: stepped
+            && stop == Stop::Pivot
+            && err <= bar::<T>() * want.abs() + pow2(-1070)
+            && (beta - 1.0).abs() <= bar::<T>(),
+        detail: format!(
+            "{} {:?}: stop {:?}, estimate off by {:.2e} of -2^-1000 with beta {}",
+            T::NAME,
+            ctl,
+            stop,
+            err / want.abs(),
+            beta
+        ),
+    }
+}
+
+/// Pass (the two answered threads of multishoot#73, a0 / a1 more than 2^1000 apart): N = (2^1022 + 2^97 x - 2^-873 x^2) y''
+/// walked from -2^-100 to 0 in one step has the scale 2^-100 at 0, and A0's series in the step has a0 = 2^1022, a1 = 2^-3 and
+/// a2 = -2^-1073 (a subnormal), so rho = -2^-44, beta = 1 / (1 + 2^-44) and the zero is x = -beta 2^925. The quotient a0 / a1
+/// is 2^1025, which is not an `f64`, though the zero is a coordinate: the estimate is returned and is within bar of it.
+fn zero_far_apart<T: TestReal>(ctl: Ctl) -> Check {
+    let (stepped, stop, z) = zero_after_step::<T>([pow2(1022), pow2(97), -pow2(-873)], -100, ctl);
+    let beta = T::one() / (T::one() + T::from_f64(pow2(-44)));
+    let want = scale2(-beta, 925);
+    let (err, got) = z.map_or((f64::NAN, f64::NAN), |(x, b)| (((x - want) / want).to_f64().abs(), b));
+    Check {
+        pass: stepped && stop == Stop::Pivot && err <= bar::<T>() && (got - beta.to_f64()).abs() <= bar::<T>(),
+        detail: format!(
+            "{} {:?}: stop {:?}, estimate off by {:.2e} of -beta 2^925 with beta {}",
+            T::NAME,
+            ctl,
+            stop,
+            err,
+            got
+        ),
+    }
+}
+
+/// Pass (planted truth over the ends of the range): A0(h) = 2^e0 + 2^e1 h (+ p2 h^2 with rho = 2 p0 p2 / p1^2 = -1) after
+/// a step of 2^k, for e0 from -1000 to 1000, e1 from -1000 to 1000 and k from -900 to 900, over the combinations whose
+/// series coefficients a0, a1, a2 are normal `f64`s. The zero is x = -beta 2^(e0 - e1) with beta 1 (linear) or 1/2. Each
+/// estimate returned is within bar of it (relative; within 2^-1070 where the lane has no parts below), and none is
+/// returned where it is not a coordinate (above 2^1024) or the walk does not stop on the pivot: an estimate is right or
+/// absent, never wrong. The cells that must give an estimate, at least one for each of the two ends, are counted.
+fn zero_sweep<T: TestReal>(ctl: Ctl) -> Check {
+    let normal = |e: i32| (-1022..=1023).contains(&e);
+    let (mut cells, mut got, mut wrong) = (0, 0, Vec::new());
+    for e0 in [-1000, -600, 0, 600, 1000] {
+        for e1 in [-1000, -600, -100, 0, 100, 600, 1000] {
+            for k in [-900, -500, -100, 0, 100, 500, 900] {
+                for quad in [false, true] {
+                    let e2 = 2 * e1 - e0 - 1;
+                    if !(normal(e0) && normal(e1 + k) && (!quad || (normal(e2) && normal(e2 + 2 * k)))) {
+                        continue;
+                    }
+                    let p2 = if quad { -pow2(e2) } else { 0.0 };
+                    let (beta, d_exp) = if quad { (0.5, e0 - e1 - 1) } else { (1.0, e0 - e1) };
+                    cells += 1;
+                    let (_, stop, z) = zero_after_step::<T>([pow2(e0), pow2(e1), p2], k, ctl);
+                    let Some((x, b)) = z else { continue };
+                    got += 1;
+                    let want = scale2(-T::one(), d_exp);
+                    let err = (x - want).to_f64().abs();
+                    let ok = stop == Stop::Pivot
+                        && d_exp <= 1023
+                        && err <= bar::<T>() * pow2(d_exp.max(-1074)) + pow2(-1070)
+                        && (b - beta).abs() <= bar::<T>();
+                    if !ok {
+                        wrong.push(format!(
+                            "(e0 {e0}, e1 {e1}, k {k}, quad {quad}: {:e} for {:e})",
+                            x.to_f64(),
+                            want.to_f64()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Check {
+        pass: wrong.is_empty() && got >= cells / 2,
+        detail: format!(
+            "{} {:?}: {} cells, {} estimates, {} wrong {}",
+            T::NAME,
+            ctl,
+            cells,
+            got,
+            wrong.len(),
+            wrong.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+
 /// the edge cases of the review of multishoot#73 that hold in every lane
 fn edges_lane<T: TestReal>() {
     let mut bad = Vec::new();
@@ -2220,6 +2367,9 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, coordinate_overflow::<T>(Ctl::None), false);
     tally(&mut bad, tangent_near_root::<T>(Ctl::None), false);
     tally(&mut bad, backward_crossing::<T>(Ctl::None), false);
+    tally(&mut bad, zero_restart::<T>(Ctl::None), false);
+    tally(&mut bad, zero_far_apart::<T>(Ctl::None), false);
+    tally(&mut bad, zero_sweep::<T>(Ctl::None), false);
     finish(bad);
 }
 
@@ -2497,6 +2647,7 @@ mod controls {
             | ImplicitControl::ZeroMid
             | ImplicitControl::SumMidpoint
             | ImplicitControl::ProductX
+            | ImplicitControl::LostScale
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
             | ImplicitControl::NoFiniteEnd => [false; 6],
@@ -2593,6 +2744,10 @@ mod controls {
                 "coordinate_overflow",
                 coordinate_overflow::<T>,
             ),
+            (ImplicitControl::LostScale, "zero_restart", zero_restart::<T>),
+            (ImplicitControl::LostScale, "zero_far_apart", zero_far_apart::<T>),
+            (ImplicitControl::DoubleFirst, "zero_far_apart", zero_far_apart::<T>),
+            (ImplicitControl::LostScale, "zero_sweep", zero_sweep::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
             (ImplicitControl::ZeroMid, "tangent_midpoint", tangent_midpoint::<T>),
             (ImplicitControl::ZeroMid, "tangent_near_root", tangent_near_root::<T>),
