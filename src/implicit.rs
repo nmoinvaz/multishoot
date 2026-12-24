@@ -19,7 +19,8 @@
 //! crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
 //! `A0 = -x` changes sign at `x = 0`. Inside a step A0 is read at [`WalkOpts::step_samples`] interior points, so that a step
 //! across two zeros, ending with the sign it started with, reports both. A pair of zeros with no point between them is not
-//! seen, and one closer than `1 / (step_samples + 1)` of the step may not be.
+//! seen, and one closer than `1 / (step_samples + 1)` of the step may not be. The default is 0, so a step across two zeros
+//! reports none.
 //!
 //! Near a double root of N in y'' use [`Branch::Project`]; `Conserve` turns the crossing into an avoided one (see [`Branch`]).
 //!
@@ -717,12 +718,13 @@ pub struct WalkOpts {
     pub drift_tol: f64,
     /// the interior points of a step at which A0 is read (in `f64`) for sign changes between step starts: with `m` points
     /// a pair of zeros of A0 in one step is seen where a point lies between them, that is where they are more than
-    /// `1 / (m + 1)` of the step apart. 0 reads none: only a step whose start and end differ in sign has a crossing
+    /// `1 / (m + 1)` of the step apart. 0, the default, reads none: only a step whose start and end differ in sign has a
+    /// crossing, and a step over two zeros of A0 reports none
     pub step_samples: usize,
 }
 
 impl WalkOpts {
-    /// order `kt`, tolerance `tol`, no cap on the step, `Project`, `Rel`, no guards but `A0 = 0`
+    /// order `kt`, tolerance `tol`, no cap on the step, `Project`, `Rel`, no guards but `A0 = 0`, no interior points
     pub fn new(kt: usize, tol: f64) -> Self {
         WalkOpts {
             plan: Plan { kt, tol, hmax: 1e300 },
@@ -733,7 +735,7 @@ impl WalkOpts {
             max_steps: 1_000_000,
             pivot_abs: 0.0,
             drift_tol: f64::INFINITY,
-            step_samples: 8,
+            step_samples: 0,
         }
     }
 }

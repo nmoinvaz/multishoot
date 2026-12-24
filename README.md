@@ -129,11 +129,12 @@ confused only where roots meet, where `A0 = 0`. A sign change of `A0` between tw
 each reads it, is a crossing: the walk steps over it and, where the series of `A0` in the step brackets a zero and the
 bracket closes, locates it (`Crossing::located`); otherwise `Crossing::x` is the start of the bracket and not a zero. A
 crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
-`A0 = -x` changes sign at `x = 0`. `A0` is also read at `WalkOpts::step_samples` interior points of each step (8 by
-default, 0 for none), so a step that passes two zeros of `A0` and ends with the sign it started with reports both, each
-located in the bracket between neighboring points of opposite sign. A pair of zeros with no point between them is not
-seen, and one closer than `1 / (step_samples + 1)` of the step may not be. The reading costs +11% of an `f64` step's time with 8 points,
-+1.6% in double-double and nothing measurable in quad-double. A step that starts with `|A0| <= pivot_abs` stops the walk
+`A0 = -x` changes sign at `x = 0`. `A0` is also read at `WalkOpts::step_samples` interior points of each step, so a
+step that passes two zeros of `A0` and ends with the sign it started with reports both, each located in the bracket
+between neighboring points of opposite sign. A pair of zeros with no point between them is not seen, and one closer than
+`1 / (step_samples + 1)` of the step may not be. The default is 0, which reads none, so a step over two zeros of `A0`
+reports none. Reading 8 points costs +11% of an `f64` step's time, +1.6% in double-double and nothing measurable in
+quad-double. A step that starts with `|A0| <= pivot_abs` stops the walk
 with an estimate of the zero, `x* = x - beta A0 / A0'` with
 `beta = 1 / (1 - A0 A0'' / A0'^2)`: exact for `A0 ~ c |x* - x|^beta`, an estimate otherwise. There is none
 (`WalkOut::zero` is `None`) where the series of `A0` has no slope, a constant pivot below `pivot_abs` for one, where
