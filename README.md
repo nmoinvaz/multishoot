@@ -131,8 +131,9 @@ bracket closes, locates it (`Crossing::located`); otherwise `Crossing::x` is the
 crossing says nothing of the multiplicity of the root of N in y'' there: for `N = z^3 - x z` on the branch `z = 0`,
 `A0 = -x` changes sign at `x = 0`. `A0` is also read at `WalkOpts::step_samples` interior points of each step, so a
 step that passes two zeros of `A0` and ends with the sign it started with reports both, each located in the bracket
-between neighboring points of opposite sign. A pair of zeros with no point between them is not seen, and one closer than
-`1 / (step_samples + 1)` of the step may not be. The default is 0, which reads none, so a step over two zeros of `A0`
+between neighboring points of opposite sign, or not located where the step's series of `A0` does not bracket it. A point
+whose reading is not finite in `f64` has no sign. A pair of zeros with no point between them is not seen, and one closer
+than `1 / (step_samples + 1)` of the step may not be. The default is 0, which reads none, so a step over two zeros of `A0`
 reports none. Reading 8 points costs +11% of an `f64` step's time, +1.6% in double-double and nothing measurable in
 quad-double. A step that starts with `|A0| <= pivot_abs` stops the walk
 with an estimate of the zero, `x* = x - beta A0 / A0'` with

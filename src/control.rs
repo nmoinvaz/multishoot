@@ -205,6 +205,9 @@ pub enum ImplicitControl {
     /// the series of A0 in a crossing's step scaled by the power of two of its largest coefficient alone: a coefficient
     /// more than 2^1074 below it flushes to zero
     ScaleToLargest,
+    /// the signs of a step's interior points read again from A0's series in the step to find its crossings: a change the
+    /// screen read and the series does not show drops out
+    SeriesSigns,
     /// the sign of the last `form` of a state stored for the next comparison, the first one's compared
     LastSign,
     /// a pivot that is not finite at the end of a `run` read for its sign
