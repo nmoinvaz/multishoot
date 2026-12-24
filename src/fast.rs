@@ -107,6 +107,12 @@ pub enum BlockLanes {
     Double,
 }
 
+/// One column task's NF M derivatives in f64, and in double-double from the lanes that form them so
+type Column = (Vec<f64>, Option<Vec<DD>>);
+
+/// The columns of a Jacobian's evaluations with their tasks
+type Columns = (Vec<(usize, Seed)>, Vec<Column>);
+
 /// The f64 values of a field's f64 tangent k
 fn tangent<T: Lane, const B: usize>(f: &Fl<T, B>, k: usize, out: &mut Vec<f64>) {
     for lane in &f.0 {
@@ -272,6 +278,40 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         Ok((c, ld))
     }
 
+    /// Every block's columns by the lanes `kinds[b]`, in task order with their tasks
+    fn columns_by<T: Lane>(&self, z: &[&[f64]], par: bool, kinds: &[BlockLanes]) -> Result<Columns, String> {
+        // the evaluations: each block's tasks in task order, in groups of its lanes' tangents
+        let mut units: Vec<(BlockLanes, Vec<(usize, Seed)>)> = Vec::new();
+        for t in self.jac_tasks() {
+            let kind = kinds[t.0];
+            let cap = match kind {
+                BlockLanes::Lanes => T::NT,
+                BlockLanes::Dtn4 => 4,
+                BlockLanes::Double => 1,
+            };
+            match units.last_mut() {
+                Some((k, g)) if *k == kind && g.len() < cap && g[0].0 == t.0 => g.push(t),
+                _ => units.push((kind, vec![t])),
+            }
+        }
+        let g = self.globals::<Double>(z);
+        let prep = self.prep(z)?;
+        let rounded = |c: Vec<Vec<f64>>| -> Vec<Column> { c.into_iter().map(|v| (v, None)).collect() };
+        let one = |u: &(BlockLanes, Vec<(usize, Seed)>)| -> Vec<Column> {
+            match u.0 {
+                BlockLanes::Lanes => rounded(self.jac_columns_f64::<T>(z, &g, &prep, &u.1)),
+                BlockLanes::Dtn4 => rounded(self.jac_columns_f64::<Dtn<4>>(z, &g, &prep, &u.1)),
+                BlockLanes::Double => {
+                    let c = self.jac_column::<Double>(z, &g, &prep, u.1[0]);
+                    vec![(c.iter().map(|v| v.hi).collect(), Some(c))]
+                }
+            }
+        };
+        let cols: Vec<Column> = map_items(&units, par, one).into_iter().flatten().collect();
+        let tasks = units.into_iter().flat_map(|u| u.1).collect();
+        Ok((tasks, cols))
+    }
+
     /// The f64 Jacobian of `jacobian_f64` with the lanes of each block's column tasks chosen by `lanes(b)`
     /// ([`BlockLanes`]): T in groups of T::NT, `Dtn<4>` in groups of four, or `Du`, the double-double Jacobian's
     /// columns rounded to f64 when stored, whose block's projected rows are formed from them in double-double
@@ -299,52 +339,23 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let (l, m) = (self.len(), Self::M);
         let ld = ld_for(l);
         let kinds: Vec<BlockLanes> = (0..self.k() + 1).map(&lanes).collect();
-        // the evaluations: each block's tasks in task order, in groups of its lanes' tangents
-        let mut units: Vec<(BlockLanes, Vec<(usize, Seed)>)> = Vec::new();
-        for t in self.jac_tasks() {
-            let kind = kinds[t.0];
-            let cap = match kind {
-                BlockLanes::Lanes => T::NT,
-                BlockLanes::Dtn4 => 4,
-                BlockLanes::Double => 1,
-            };
-            match units.last_mut() {
-                Some((k, g)) if *k == kind && g.len() < cap && g[0].0 == t.0 => g.push(t),
-                _ => units.push((kind, vec![t])),
-            }
-        }
-        let g = self.globals::<Double>(z);
-        let prep = self.prep(z)?;
-        let as_dd = |c: Vec<Vec<f64>>| -> Vec<Vec<DD>> {
-            c.into_iter()
-                .map(|v| v.into_iter().map(DD::from_f64).collect())
-                .collect()
-        };
-        let one = |u: &(BlockLanes, Vec<(usize, Seed)>)| -> Vec<Vec<DD>> {
-            match u.0 {
-                BlockLanes::Lanes => as_dd(self.jac_columns_f64::<T>(z, &g, &prep, &u.1)),
-                BlockLanes::Dtn4 => as_dd(self.jac_columns_f64::<Dtn<4>>(z, &g, &prep, &u.1)),
-                BlockLanes::Double => vec![self.jac_column::<Double>(z, &g, &prep, u.1[0])],
-            }
-        };
-        let cols: Vec<Vec<DD>> = map_items(&units, par, one).into_iter().flatten().collect();
-        let tasks = units.iter().flat_map(|u| u.1.iter().copied());
+        let (tasks, cols) = self.columns_by::<T>(z, par, &kinds)?;
         let mut c = vec![0.0; ld * l];
         // the double-double columns of the `Double` blocks, by block and unknown, each over its block's NF M rows
         let mut dd_cols: HashMap<(usize, usize), Vec<DD>> = HashMap::new();
-        for ((b, seed), col) in tasks.zip(&cols) {
+        for (&(b, seed), col) in tasks.iter().zip(&cols) {
             let r0 = self.row_block(b);
             for (jj, cj) in self.column_range(b, seed).enumerate() {
                 if self.dropped(cj) {
                     continue;
                 }
                 for r in Self::task_rows(seed, jj) {
-                    c[cj * ld + r0 + r] = col[r].hi;
+                    c[cj * ld + r0 + r] = col.0[r];
                 }
-                if kinds[b] == BlockLanes::Double {
+                if let Some(dd) = &col.1 {
                     let mut v = vec![DD::ZERO; E::NF * m];
                     for r in Self::task_rows(seed, jj) {
-                        v[r] = col[r];
+                        v[r] = dd[r];
                     }
                     dd_cols.insert((b, cj), v);
                 }
@@ -417,6 +428,21 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     /// with as many extra rows as globals (`NG` of each, at least one), whose terms lie on the left data, the globals
     /// and node 0.
     pub fn jacobian_staircase<T: Lane>(&self, z: &[&[f64]], par: bool) -> Result<StaircaseLu, String> {
+        self.jacobian_staircase_by::<T>(z, par, |_| BlockLanes::Lanes)
+    }
+
+    /// [`Shooting::jacobian_staircase`] with the lanes of each block's column tasks chosen by `lanes(b)`, as
+    /// [`Shooting::jacobian_f64_by`] chooses them, whose entries the blocks hold.
+    pub fn jacobian_staircase_by<T: Lane>(
+        &self,
+        z: &[&[f64]],
+        par: bool,
+        lanes: impl Fn(usize) -> BlockLanes,
+    ) -> Result<StaircaseLu, String> {
+        assert!(
+            T::TAN_F64 && T::NT >= 1,
+            "jacobian_staircase_by: a lane type with f64 tangents"
+        );
         self.check_z::<Double>(z)?;
         let ng = E::NG;
         if !self.is_square() || ng == 0 || self.extra.len() != ng {
@@ -453,9 +479,8 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let rblocks: Vec<(usize, usize)> = (0..=self.k()).map(|b| (self.row_block(b), E::NF * m)).collect();
         // every block's columns before the factorization, which asks for the blocks in turn, so the evaluations of all
         // blocks run in parallel as the dense Jacobian's do
-        let groups = self.f64_groups::<T>();
-        let cols = self.f64_columns::<T>(z, &groups, par)?;
-        let tasks: Vec<(usize, Seed)> = groups.into_iter().flatten().collect();
+        let kinds: Vec<BlockLanes> = (0..self.k() + 1).map(&lanes).collect();
+        let (tasks, cols) = self.columns_by::<T>(z, par, &kinds)?;
         // each block's task indices, in task order (jac_tasks emits the blocks in turn)
         let mut by_block: Vec<Vec<usize>> = vec![Vec::new(); self.k() + 1];
         for (i, t) in tasks.iter().enumerate() {
@@ -480,6 +505,8 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 }
             };
             let rb = self.row_block(b);
+            // the columns given in double-double, for the projected rows
+            let mut dd_cols: HashMap<usize, Vec<DD>> = HashMap::new();
             for &i in &by_block[b] {
                 let (seed, col) = (tasks[i].1, &cols[i]);
                 for (jj, cj) in self.column_range(b, seed).enumerate() {
@@ -488,7 +515,13 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                     }
                     let c = pos(cj)?;
                     for r in Self::task_rows(seed, jj) {
-                        w[c * ld + r0 + r] = col[r];
+                        w[c * ld + r0 + r] = col.0[r];
+                    }
+                    if let Some(dd) = &col.1 {
+                        let v = dd_cols.entry(c).or_insert_with(|| vec![DD::ZERO; E::NF * m]);
+                        for r in Self::task_rows(seed, jj) {
+                            v[r] = dd[r];
+                        }
                     }
                 }
             }
@@ -497,7 +530,15 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 w[pos(t + r)? * ld + r0 + r] -= 1.0;
             }
             // projected rows: their pinned unknowns must lie in the block's two groups
-            self.project_f64_block(b, w, ld, r0, np + nq, |zi| pos(zi).ok(), |_| None)?;
+            self.project_f64_block(
+                b,
+                w,
+                ld,
+                r0,
+                np + nq,
+                |zi| pos(zi).ok(),
+                |j| dd_cols.get(&j).map(Vec::as_slice),
+            )?;
             for r in 0..E::NF * m {
                 let s = scale(rb + r);
                 if s != 1.0 {
@@ -727,6 +768,27 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 Ok(MixedLu::Dense(DDLu::factor_f64(self.len(), ld, c, par)?))
             }
             Storage::Staircase => Ok(MixedLu::Staircase(self.jacobian_staircase::<T>(zd, par)?)),
+        }
+    }
+
+    /// [`Shooting::mixed_lu`] with the lanes of each block's column tasks chosen by `lanes(b)`
+    /// ([`Shooting::jacobian_f64_by`]): the factors to give multisolver's `newton_with` or `newton_quasi` when a
+    /// block's f64 tangents cancel, as those of a series summed where its terms are far above the sum, and leave the
+    /// f64 Jacobian of `newton_mixed` too far off to contract.
+    pub fn mixed_lu_by<T: Lane>(
+        &self,
+        z: &[&[f64]],
+        storage: Storage,
+        par: bool,
+        lanes: impl Fn(usize) -> BlockLanes,
+    ) -> Result<MixedLu, String> {
+        let zd = &z[..2.min(z.len())];
+        match storage {
+            Storage::Dense => {
+                let (c, ld) = self.jacobian_f64_by::<T>(zd, par, lanes)?;
+                Ok(MixedLu::Dense(DDLu::factor_f64(self.len(), ld, c, par)?))
+            }
+            Storage::Staircase => Ok(MixedLu::Staircase(self.jacobian_staircase_by::<T>(zd, par, lanes)?)),
         }
     }
 }
