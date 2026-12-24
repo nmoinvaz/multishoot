@@ -1208,7 +1208,8 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     /// that a Horner sum at |s| <= 1 cannot overflow and one at |s| > 1 that does has the sign of the sum: a partial sum
     /// that overflowed and cancelled later would otherwise give the sign of the overflow. Where the coefficients span more
     /// than 510 binades the power is lowered so that the smallest nonzero one keeps every part in range, but never so far
-    /// that the largest passes 2^1000; only a span past 1510 binades still loses the smallest.
+    /// that the largest passes 2^1000. Past 1510 binades the smallest scales below 2^-510, past 2022 it becomes
+    /// subnormal, and past 2074 it flushes to zero.
     fn step_series(&mut self, p: &Prev<T>) -> Vec<T> {
         let kt = self.opts.plan.kt;
         let pat = self.rec.pat.clone();
