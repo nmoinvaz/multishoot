@@ -208,6 +208,8 @@ pub enum ImplicitControl {
     /// the signs of a step's interior points read again from A0's series in the step to find its crossings: a change the
     /// screen read and the series does not show drops out
     SeriesSigns,
+    /// the end preview of a walk whose end reads A0 as not finite has no crossing, not even the changes the points read
+    EndDropsSamples,
     /// the sign of the last `form` of a state stored for the next comparison, the first one's compared
     LastSign,
     /// a pivot that is not finite at the end of a `run` read for its sign

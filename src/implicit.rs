@@ -1128,10 +1128,11 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         let read_any = self.control == ImplicitControl::NoFiniteEnd;
         #[cfg(not(feature = "mutate"))]
         let read_any = false;
-        if !read_any && !a0.is_finite() {
+        #[cfg(feature = "mutate")]
+        if self.control == ImplicitControl::EndDropsSamples && !a0.is_finite() {
             return Vec::new();
         }
-        let sg = sign(a0);
+        let sg = if read_any || a0.is_finite() { sign(a0) } else { 0.0 };
         #[cfg(feature = "mutate")]
         if self.control == ImplicitControl::RecordEnd {
             self.check_crossing(sg);
