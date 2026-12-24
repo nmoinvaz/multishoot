@@ -428,6 +428,15 @@ pub struct Plane<T: Real> {
     control: crate::control::PlaneControl,
 }
 
+/// whether the exact distance from `x0` to `x1` along `dir` is above `lim`: `x1 - x0` rounds, so its error (TwoSum)
+/// decides a distance that rounds to `lim`
+fn past_limit(x0: f64, x1: f64, dir: f64, lim: f64) -> bool {
+    let d = x1 - x0;
+    let b = d - x1;
+    let e = (x1 - (d - b)) + (-x0 - b);
+    d * dir > lim || (d * dir == lim && e * dir > 0.0)
+}
+
 impl<T: Real> Plane<T> {
     /// The plane spanned by the k columns of `basis` (column-major n x k, any basis of full rank), orthonormalized. Its
     /// log-volume starts at the log of the volume of the basis, `sum ln R_ii` of its orthonormalization.
@@ -610,7 +619,7 @@ impl<T: Real> Plane<T> {
             }
             let mut x1 = if h == rest { xb } else { x0 + dir * h };
             // the endpoint is rounded to an f64: a step that came out longer than the limit is moved inward
-            while x1 != x0 && (x1 - x0) * dir > lim {
+            while x1 != x0 && past_limit(x0, x1, dir, lim) {
                 x1 = if dir > 0.0 { x1.next_down() } else { x1.next_up() };
             }
             assert!(x1 != x0, "Plane::advance: step {h:e} does not move x = {x0}");

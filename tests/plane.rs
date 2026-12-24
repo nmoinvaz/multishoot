@@ -1019,7 +1019,7 @@ fn p1_capped<T: Lane>(cap: fn(f64) -> f64, xa: f64, xb: f64, no_limit: bool) -> 
 /// The step list the rule gives when the cap is below every step of the planner (P1's planner steps are at least 0.058 in
 /// every lane): from `x0` the step is the cap, then the end of the path (a step that reaches the rest takes it; one above
 /// 0.6 of it takes half of it), then the endpoint moved in by ulps while it is past the cap (`nudge`)
-fn simulate(cap: fn(f64) -> f64, xa: f64, xb: f64, nudge: bool) -> Vec<f64> {
+fn simulate(cap: fn(f64) -> f64, xa: f64, xb: f64, nudge: Nudge) -> Vec<f64> {
     let dir = if xb >= xa { 1.0 } else { -1.0 };
     let mut list = vec![];
     let mut x0 = xa;
@@ -1034,12 +1034,37 @@ fn simulate(cap: fn(f64) -> f64, xa: f64, xb: f64, nudge: bool) -> Vec<f64> {
             h = 0.5 * rest;
         }
         let mut x1 = if h == rest { xb } else { x0 + dir * h };
-        while nudge && x1 != x0 && (x1 - x0) * dir > lim {
+        while x1 != x0 && nudge.past(x0, x1, dir, lim) {
             x1 = if dir > 0.0 { x1.next_down() } else { x1.next_up() };
         }
         x0 = x1;
     }
     list
+}
+
+/// How the simulation moves a rounded endpoint in: not at all, while the rounded `x1 - x0` is past the cap (a wrong
+/// input), or while the exact distance is, read from the double-double difference
+#[derive(Clone, Copy)]
+enum Nudge {
+    Off,
+    Rounded,
+    Exact,
+}
+
+impl Nudge {
+    fn past(self, x0: f64, x1: f64, dir: f64, lim: f64) -> bool {
+        match self {
+            Nudge::Off => false,
+            Nudge::Rounded => (x1 - x0) * dir > lim,
+            Nudge::Exact => exact_past(x0, x1, dir, lim),
+        }
+    }
+}
+
+/// whether `x1 - x0`, exact as a double-double, is above `lim` along `dir`
+fn exact_past(x0: f64, x1: f64, dir: f64, lim: f64) -> bool {
+    let d = DD::from_f64(x1) - DD::from_f64(x0);
+    d.hi * dir > lim || (d.hi * dir == lim && d.lo * dir > 0.0)
 }
 
 const ULP1: f64 = 1.0 / 4503599627370496.0;
@@ -1069,7 +1094,9 @@ fn cap_16ulp(_: f64) -> f64 {
 
 /// the cases: (name, cap, xa, xb)
 type CapCase = (&'static str, fn(f64) -> f64, f64, f64);
-const CAP_CASES: [CapCase; 7] = [
+/// 2^-60: from -2^-60 a step of 0.04 ends at 0.04, whose rounded distance is the cap and whose exact one is above it
+const TINY: f64 = 1.0 / 1152921504606846976.0;
+const CAP_CASES: [CapCase; 8] = [
     ("A constant 0.04", cap_040, 0.0, 1.3),
     ("B 0.03 then 0.05", cap_step, 0.0, 1.3),
     // 0.13: a cap of 0.05 leaves 0.08, above 0.6 of which it is: half of the rest, 0.04, twice
@@ -1078,6 +1105,7 @@ const CAP_CASES: [CapCase; 7] = [
     ("E four ulps", cap_ulp, 1.0, 1.0 + 4.0 * ULP1),
     ("E' four ulps backward", cap_ulp, 1.0 + 4.0 * ULP1, 1.0),
     ("F a rounded endpoint", cap_16ulp, 3.0, 3.0 + 3.0 * ULP3),
+    ("G a distance that rounds to the cap", cap_040, -TINY, 0.13),
 ];
 
 /// L1. For each case in each lane: the plane's step list is the independent simulation's, bit for bit; every step is at
@@ -1086,7 +1114,7 @@ const CAP_CASES: [CapCase; 7] = [
 fn limit_steps<T: Lane>() {
     for (name, cap, xa, xb) in CAP_CASES {
         let r = p1_capped::<T>(cap, xa, xb, false);
-        let want = simulate(cap, xa, xb, true);
+        let want = simulate(cap, xa, xb, Nudge::Exact);
         println!(
             "L1 {name} {}: {} steps (simulated {}), hmax {:.3e}, plane {:.3e}, ln_vol error {:.3e} (bar {:.3e})",
             T::NAME,
@@ -1103,7 +1131,7 @@ fn limit_steps<T: Lane>() {
         for (j, &x0) in r.x0s.iter().enumerate() {
             let x1 = r.x0s.get(j + 1).copied().unwrap_or(xb);
             assert!(
-                (x1 - x0) * dir > 0.0 && (x1 - x0) * dir <= cap(x0),
+                (x1 - x0) * dir > 0.0 && !exact_past(x0, x1, dir, cap(x0)),
                 "L1 {name}: step {j} from {x0:e} to {x1:e}"
             );
         }
@@ -1134,30 +1162,39 @@ fn limit_steps_qd() {
 /// is moved in, 3, 3 + u, 3 + 2u (u = 2^-51), and not left at 3 + 2u from the start
 #[test]
 fn limit_expected_lists() {
-    assert_eq!(simulate(cap_050, 0.0, 0.13, true), vec![0.0, 0.05, 0.05 + 0.04]);
+    assert_eq!(simulate(cap_050, 0.0, 0.13, Nudge::Exact), vec![0.0, 0.05, 0.05 + 0.04]);
     let u = ULP3;
     assert_eq!(
-        simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, true),
+        simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, Nudge::Exact),
         vec![3.0, 3.0 + u, 3.0 + 2.0 * u]
     );
     // without the nudge the first step ends 2u from the start, past the cap
-    assert_eq!(simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, false), vec![3.0, 3.0 + 2.0 * u]);
+    assert_eq!(
+        simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, Nudge::Off),
+        vec![3.0, 3.0 + 2.0 * u]
+    );
     // four ulps: one ulp each, forward and backward
     let four: Vec<f64> = (0..4).map(|i| 1.0 + i as f64 * ULP1).collect();
-    assert_eq!(simulate(cap_ulp, 1.0, 1.0 + 4.0 * ULP1, true), four);
+    assert_eq!(simulate(cap_ulp, 1.0, 1.0 + 4.0 * ULP1, Nudge::Exact), four);
+    // a distance that rounds to the cap: the first step ends one ulp below 0.04, and the rounded check would keep 0.04
+    let g = simulate(cap_040, -TINY, 0.13, Nudge::Exact);
+    assert_eq!(g[1], 0.04f64.next_down());
+    assert_eq!(simulate(cap_040, -TINY, 0.13, Nudge::Rounded)[1], 0.04);
 }
 
-/// L1's wrong inputs, each failing the comparison: a cap 10% above the source's in the simulation (case A) and a simulation
-/// without the nudge (case F)
+/// L1's wrong inputs, each failing the comparison: a cap 10% above the source's in the simulation (case A), a simulation
+/// without the nudge (case F) and one that nudges on the rounded distance (case G)
 #[test]
 fn limit_steps_wrong_inputs() {
     fn cap_044(_: f64) -> f64 {
         0.044
     }
     let r = p1_capped::<f64>(cap_040, 0.0, 1.3, false);
-    assert_ne!(r.x0s, simulate(cap_044, 0.0, 1.3, true));
+    assert_ne!(r.x0s, simulate(cap_044, 0.0, 1.3, Nudge::Exact));
     let r = p1_capped::<f64>(cap_16ulp, 3.0, 3.0 + 3.0 * ULP3, false);
-    assert_ne!(r.x0s, simulate(cap_16ulp, 3.0, 3.0 + 3.0 * ULP3, false));
+    assert_ne!(r.x0s, simulate(cap_16ulp, 3.0, 3.0 + 3.0 * ULP3, Nudge::Off));
+    let r = p1_capped::<f64>(cap_040, -TINY, 0.13, false);
+    assert_ne!(r.x0s, simulate(cap_040, -TINY, 0.13, Nudge::Rounded));
 }
 
 /// L1's control (feature `mutate`): with the cap ignored the step list is not the simulation's and some step is above its
@@ -1167,7 +1204,7 @@ fn limit_steps_wrong_inputs() {
 fn limit_steps_no_limit<T: Lane>() {
     for (name, cap, xa, xb) in CAP_CASES {
         let r = p1_capped::<T>(cap, xa, xb, true);
-        let want = simulate(cap, xa, xb, true);
+        let want = simulate(cap, xa, xb, Nudge::Exact);
         let dir = if xb >= xa { 1.0 } else { -1.0 };
         let above = r.x0s.iter().enumerate().any(|(j, &x0)| {
             let x1 = r.x0s.get(j + 1).copied().unwrap_or(xb);
