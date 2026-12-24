@@ -2408,6 +2408,48 @@ fn small_coeff_sign<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// Pass (interior crossings of a step whose end reads A0 as not finite): N = 2^1022 (x - 1/4)(x - 1/2)(x + 1)^2 y'' at
+/// order 4 from the zero state at 0, one forced step to 2 with 8 interior points. A0 overflows at the end, which then has
+/// no sign, and the points read +, -, + at 2/9, 4/9 and 6/9 of the step. The two zeros, 1/4 and 1/2, are crossings in
+/// step 1, each located within bar of its exact value.
+fn nonfinite_end_samples<T: TestReal>(ctl: Ctl) -> Check {
+    let k = 2f64.powi(1022);
+    let eq = RealEq::new(&[((0, 0, 1), &[0.125 * k, -0.5 * k, -0.375 * k, 1.25 * k, k])]);
+    let mut o = opts::<T>(Branch::Project, 2.0);
+    o.plan.kt = 4;
+    o.step_samples = 8;
+    let mut w = Walker::<T, _>::new(&eq, 0.0, [T::zero(); 3], o);
+    #[cfg(feature = "mutate")]
+    if let Ctl::Lib(c) = ctl {
+        w.set_control(c);
+    }
+    let stepped = w.form().is_ok() && w.advance(2.0, 2.0).is_ok();
+    let out = w.run(2.0, &[]);
+    let want = [0.25, 0.5];
+    let errs: Vec<f64> = out
+        .crossings
+        .iter()
+        .zip(want)
+        .map(|(k, e)| (k.x.to_f64() - e).abs())
+        .collect();
+    let pass = stepped
+        && out.crossings.len() == 2
+        && out.crossings.iter().all(|k| k.located && k.step == 1)
+        && errs.iter().all(|&e| e <= bar::<T>());
+    Check {
+        pass,
+        detail: format!(
+            "{} {:?}: stop {:?}, {} crossings of 2 at {:?}, located {:?}",
+            T::NAME,
+            ctl,
+            out.stop,
+            out.crossings.len(),
+            out.crossings.iter().map(|k| k.x.to_f64()).collect::<Vec<_>>(),
+            out.crossings.iter().map(|k| k.located).collect::<Vec<_>>()
+        ),
+    }
+}
+
 /// Pass (a forced step longer than its series holds): N = (1 - 10 y^3 + 10 y^4) y'' at order 2 from (0, 1, 0) at 0, so
 /// y = x and A0 = 1 - 10 x^3 + 10 x^4, with zeros near 0.68 and 0.85. One forced step to 1 with 8 interior points reads A0
 /// as +, -, + at 6/9, 7/9 and 8/9, while A0's series of order 2 in the step is the constant 1. Each of the two changes is
@@ -2541,6 +2583,7 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, bracket_sign::<T>(Ctl::None), false);
     tally(&mut bad, small_coeff_sign::<T>(Ctl::None), false);
     tally(&mut bad, forced_step_signs::<T>(Ctl::None), false);
+    tally(&mut bad, nonfinite_end_samples::<T>(Ctl::None), false);
     tally(&mut bad, step_crossings::<T>(Ctl::None), false);
     finish(bad);
 }
@@ -2823,6 +2866,7 @@ mod controls {
             | ImplicitControl::RawSign
             | ImplicitControl::ScaleToLargest
             | ImplicitControl::SeriesSigns
+            | ImplicitControl::EndDropsSamples
             | ImplicitControl::NoStepCrossings
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
@@ -2934,6 +2978,11 @@ mod controls {
                 ImplicitControl::SeriesSigns,
                 "forced_step_signs",
                 forced_step_signs::<T>,
+            ),
+            (
+                ImplicitControl::EndDropsSamples,
+                "nonfinite_end_samples",
+                nonfinite_end_samples::<T>,
             ),
             (ImplicitControl::NoStepCrossings, "step_crossings", step_crossings::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
