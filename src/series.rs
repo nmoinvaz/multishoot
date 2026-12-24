@@ -26,6 +26,11 @@
 //!   tangent by lambda times itself, the tangents by L + lambda (a real rate) or by the real form of the complex
 //!   system (a complex one, on `Dc` and on the two tangents of `Qun<2>` and `Oun<2>`, its real and imaginary parts).
 //!
+//! With f64 factors ([`PeriodicLu::factor_f64`], [`series_lus_f64`]) the double-double solves are refined as well, by
+//! f64 solves with the residual in double-double. A factorization in double-double costs about M^3 / 3 operations of
+//! that precision and an evaluation of the values solves with it once, so there the f64 factors take most of the work
+//! away.
+//!
 //! The solves apply D through a [`Derivative`]: the double-double matrix the factors were formed from ([`DMat`]), the
 //! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), or the caller's own, which
 //! may form the refinement residual on its own threads. The f64 lanes solve by the factors' hi parts, or by the
@@ -36,7 +41,7 @@
 //! (multidouble's `dd::pow2_near`) and Horner's rule (`horner`) are multidouble's.
 #[cfg(feature = "mutate")]
 use crate::control::Control;
-use crate::lane::{DMat, Dc, Lane, DV, OV, QV};
+use crate::lane::{BaseLane, DMat, Dc, Lane, DV, OV, QV};
 use crate::mode::Rate;
 use crate::periodic::DMatC;
 use multidouble::dd::DD;
@@ -110,6 +115,12 @@ pub struct PeriodicLu {
     /// and round the solution to f64, values and tangents alike; by the factors' hi parts in f64 otherwise (the
     /// default)
     pub f64_dd: bool,
+    /// whether `lu` and `lu_t` are f64 factors ([`PeriodicLu::factor_f64`])
+    low: bool,
+    /// Refinement steps of a double-double solve by f64 factors: the solution is a first f64 solve and one more per
+    /// step, of the residual in double-double. Each step gains about cond(L) 2^-53, so the default 3 reaches
+    /// double-double where cond(L) is below about 10^7. Double-double factors do not read it.
+    pub f64_steps: usize,
     #[cfg(feature = "mutate")]
     control: Control,
 }
@@ -135,8 +146,8 @@ impl Base {
         Base { m, ld, hi, lo }
     }
 
-    /// the factors of the base plus diag(kappa + shift)
-    fn factor(&self, kappa: &[DD], shift: DD) -> Result<DDLu, String> {
+    /// the factors of the base plus diag(kappa + shift), those of its entries rounded to f64 with `low`
+    fn factor(&self, kappa: &[DD], shift: DD, low: bool) -> Result<DDLu, String> {
         let (m, ld) = (self.m, self.ld);
         assert_eq!(
             kappa.len(),
@@ -152,6 +163,9 @@ impl Base {
             } + (k + shift);
             h[i * ld + i] = v.hi;
             l[i * ld + i] = v.lo;
+        }
+        if low {
+            return DDLu::factor_f64(m, ld, h, false);
         }
         DDLu::factor(m, ld, h, l, false)
     }
@@ -188,13 +202,13 @@ impl Base {
         DDLu::factor(m2, ld2, h, l, false)
     }
 
-    /// the factors at kappa and at the rate's tangent systems
-    fn lu(&self, kappa: &[DD], rate: Rate) -> Result<PeriodicLu, String> {
-        let lu = self.factor(kappa, DD::ZERO)?;
+    /// the factors at kappa and at the rate's tangent systems, in f64 with `low` but for a complex rate's
+    fn lu(&self, kappa: &[DD], rate: Rate, low: bool) -> Result<PeriodicLu, String> {
+        let lu = self.factor(kappa, DD::ZERO, low)?;
         let (lu_t, lu_c) = if rate.im.hi != 0.0 {
             (None, Some(self.factor_complex(kappa, rate)?))
         } else if rate.re.hi != 0.0 {
-            (Some(self.factor(kappa, rate.re)?), None)
+            (Some(self.factor(kappa, rate.re, low)?), None)
         } else {
             (None, None)
         };
@@ -205,6 +219,8 @@ impl Base {
             rate,
             refine: Refine::default(),
             f64_dd: false,
+            low,
+            f64_steps: 3,
             #[cfg(feature = "mutate")]
             control: Control::None,
         })
@@ -243,9 +259,34 @@ pub fn series_lus<const B: usize>(
     rate: Rate,
     par: bool,
 ) -> Result<Vec<PeriodicLu>, String> {
+    orders(d, omega, order, kappa, rate, par, false)
+}
+
+/// [`series_lus`] with f64 factors ([`PeriodicLu::factor_f64`]): for evaluations with few solves per factorization,
+/// such as a residual, one per order
+pub fn series_lus_f64<const B: usize>(
+    d: &DMat<B>,
+    omega: DD,
+    order: usize,
+    kappa: impl Fn(usize) -> Vec<DD> + Sync,
+    rate: Rate,
+    par: bool,
+) -> Result<Vec<PeriodicLu>, String> {
+    orders(d, omega, order, kappa, rate, par, true)
+}
+
+fn orders<const B: usize>(
+    d: &DMat<B>,
+    omega: DD,
+    order: usize,
+    kappa: impl Fn(usize) -> Vec<DD> + Sync,
+    rate: Rate,
+    par: bool,
+    low: bool,
+) -> Result<Vec<PeriodicLu>, String> {
     let base = Base::new(d, omega);
     let one = |k: usize| {
-        base.lu(&kappa(k), rate)
+        base.lu(&kappa(k), rate, low)
             .map_err(|e| format!("series_lus: order {k}: {e}"))
     };
     if par {
@@ -266,10 +307,19 @@ impl PeriodicLu {
 
     /// the factors of omega D + diag kappa and of its tangents' systems at the rate
     pub fn factor_rate<const B: usize>(d: &DMat<B>, omega: DD, kappa: &[DD], rate: Rate) -> Result<Self, String> {
-        Base::new(d, omega).lu(kappa, rate)
+        Base::new(d, omega).lu(kappa, rate, false)
     }
 
-    /// the factors of L at the values
+    /// `factor_rate` with the matrix rounded to f64 and factored there. Every solve then refines with its residual in
+    /// the lane's precision: the double-double lanes by [`PeriodicLu::f64_steps`] f64 solves, the quad- and
+    /// octo-double lanes by two steps for each of [`Refine`]'s and two more. The f64 lanes solve as they do by
+    /// double-double factors and do not read `f64_dd`. The accuracy is that of the double-double factors where
+    /// cond(L) is far below 2^53. The bits differ. A complex rate's tangents keep double-double factors.
+    pub fn factor_f64<const B: usize>(d: &DMat<B>, omega: DD, kappa: &[DD], rate: Rate) -> Result<Self, String> {
+        Base::new(d, omega).lu(kappa, rate, true)
+    }
+
+    /// the factors of L at the values, their lo parts zero from `factor_f64`
     pub fn lu(&self) -> &DDLu {
         &self.lu
     }
@@ -336,6 +386,37 @@ impl PeriodicLu {
         self.rate
     }
 
+    /// the refinement steps in quad- or octo-double from `Refine`'s count
+    fn wide_steps(&self, steps: usize) -> usize {
+        if self.low {
+            2 * steps + 2
+        } else {
+            steps
+        }
+    }
+
+    /// The solution of (omega D + diag kappa + shift) x = rhs in double-double by the factors of that matrix: one
+    /// solve, or with f64 factors a refinement of `f64_steps` steps
+    fn solve_dd<const B: usize>(
+        &self,
+        lu: &DDLu,
+        d: &impl Derivative<B>,
+        omega: DV,
+        kappa: &Fl<DV, B>,
+        shift: DD,
+        rhs: &Fl<DV, B>,
+    ) -> Fl<DV, B> {
+        if !self.low {
+            return lu.solve_lanes(rhs);
+        }
+        let k = kappa.adds(shift);
+        let mut x = lu.solve_lanes_hi(rhs);
+        for _ in 0..self.f64_steps {
+            x = x + lu.solve_lanes_hi(&d.residual(rhs, &k, omega, &x, Rate::ZERO));
+        }
+        x
+    }
+
     /// The solution f of (omega D + diag kappa) f = rhs in the lane T, omega and kappa the lane's (with their
     /// tangents or series), these factors the double-double values': refined to quad- or octo-double on those lanes,
     /// a tangent's system differentiated, a jet's orders in turn, at the rate of the factors (the t-derivative omega
@@ -368,7 +449,7 @@ impl PeriodicLu {
             let k0 = kappa.coef_od(0);
             return lu.solve_lanes_jet_refine_od(
                 rhs,
-                self.refine.od,
+                self.wide_steps(self.refine.od),
                 |j, x, r| {
                     if coupled {
                         (r - d.apply(x).mul_t(om[j])) - kappa.coef_od(j) * *x
@@ -380,20 +461,19 @@ impl PeriodicLu {
             );
         }
         if (T::VAL_OD || T::VAL_QD) && T::NTD == 2 && self.rate.im.hi != 0.0 {
-            let steps = if T::VAL_OD { self.refine.od } else { self.refine.qd } + 1;
+            let steps = self.wide_steps(if T::VAL_OD { self.refine.od } else { self.refine.qd } + 1);
             return self.solve_c2(d, omega, kappa, rhs, steps, rate);
         }
         if T::VAL_OD {
-            return lu.solve_lanes_refine_t(lu_t, rhs, self.refine.od + T::TANGENT as usize, |f| {
-                d.residual(rhs, kappa, omega, f, rate)
-            });
+            let steps = self.wide_steps(self.refine.od + T::TANGENT as usize);
+            return lu.solve_lanes_refine_t(lu_t, rhs, steps, |f| d.residual(rhs, kappa, omega, f, rate));
         }
         if T::NJ > 0 && T::VAL_QD {
             let om: Vec<QV> = (0..T::NJ).map(|j| omega.coef_qd(j)).collect();
             let k0 = kappa.coef_qd(0);
             return lu.solve_lanes_jet_refine(
                 rhs,
-                self.refine.qd,
+                self.wide_steps(self.refine.qd),
                 |j, x, r| {
                     if coupled {
                         (r - d.apply(x).mul_t(om[j])) - kappa.coef_qd(j) * *x
@@ -405,9 +485,15 @@ impl PeriodicLu {
             );
         }
         if T::VAL_QD {
-            return lu.solve_lanes_refine_t(lu_t, rhs, self.refine.qd + T::TANGENT as usize, |f| {
-                d.residual(rhs, kappa, omega, f, rate)
-            });
+            let steps = self.wide_steps(self.refine.qd + T::TANGENT as usize);
+            return lu.solve_lanes_refine_t(lu_t, rhs, steps, |f| d.residual(rhs, kappa, omega, f, rate));
+        }
+        if T::NJ > 0 && self.low {
+            let mut f = Fl::<T, B>::zero();
+            for j in 0..T::NJ {
+                self.solve_at(d, &omega, kappa, rhs, &mut f, j);
+            }
+            return f;
         }
         if T::NJ > 0 {
             return lu.solve_lanes_jet(rhs, |j, x, r| {
@@ -423,10 +509,11 @@ impl PeriodicLu {
             assert!(self.rate.is_zero(), "PeriodicLu::solve: an f64 lane at a nonzero rate");
             // f64 values by the factors' hi parts, double-double values (Dtn) by the factors; f64 tangents by the
             // hi parts, each tangent's differentiated system; with f64_dd every solve by the factors, rounded
-            let fv = if T::VAL_F64 && !self.f64_dd {
+            let hi = !self.f64_dd || self.low;
+            let fv = if T::VAL_F64 && hi {
                 lu.solve_lanes_hi(&rhs.val())
             } else {
-                lu.solve_lanes(&rhs.val())
+                self.solve_dd(lu, d, omega.val(), &kappa.val(), DD::ZERO, &rhs.val())
             };
             let z = Fl::<DV, B>::zero();
             let mut out = Fl::<T, B>::from_vt(&fv, &z);
@@ -442,10 +529,10 @@ impl PeriodicLu {
                 } else {
                     rhs.tan64(k)
                 };
-                let fd = if self.f64_dd {
-                    lu_t.solve_lanes(&r.val())
-                } else {
+                let fd = if hi {
                     lu_t.solve_lanes_hi(&r.val())
+                } else {
+                    lu_t.solve_lanes(&r.val())
                 };
                 for b in 0..B {
                     out.0[b].set_tan64(k, fd.0[b].hi);
@@ -462,7 +549,8 @@ impl PeriodicLu {
                 "PeriodicLu::solve: a complex rate needs complex tangents (Dc, Qun<2> or Oun<2>)"
             );
         }
-        let fv = lu.solve_lanes(&rhs.val());
+        let (om, k0) = (omega.val(), kappa.val());
+        let fv = self.solve_dd(lu, d, om, &k0, DD::ZERO, &rhs.val());
         if !T::TANGENT {
             return Fl::from_vt(&fv, &Fl::zero());
         }
@@ -476,7 +564,7 @@ impl PeriodicLu {
                 } else {
                     rhs.tan_k(k)
                 };
-                lu_t.solve_lanes(&r)
+                self.solve_dd(lu_t, d, om, &k0, rate.re, &r)
             })
             .collect();
         Fl::from_vt_n(&fv, &fd)
@@ -497,7 +585,8 @@ impl PeriodicLu {
         let kappa = (kappa as &dyn Any).downcast_ref::<Fl<Dc, B>>()?;
         let rhs = (rhs as &dyn Any).downcast_ref::<Fl<Dc, B>>()?;
         let omega = (&omega as &dyn Any).downcast_ref::<Dc>()?;
-        let fv = self.lu.solve_lanes(&rhs.val());
+        let (om, k0) = (BaseLane::val(*omega), kappa.val());
+        let fv = self.solve_dd(&self.lu, d, om, &k0, DD::ZERO, &rhs.val());
         let (rr, ri) = if coupled {
             let dfv = d.apply::<DV>(&fv);
             let (or, oi) = (Fl::<DV, B>([omega.r; B]), Fl::<DV, B>([omega.i; B]));
@@ -513,7 +602,10 @@ impl PeriodicLu {
                 let [re, im] = solve_complex(lu2, &rr, &ri);
                 Fl::<Dc, B>::from_vri(&fv, &re, &im)
             }
-            _ => Fl::<Dc, B>::from_vri(&fv, &lu_t.solve_lanes(&rr), &lu_t.solve_lanes(&ri)),
+            _ => {
+                let [re, im] = [rr, ri].map(|r| self.solve_dd(lu_t, d, om, &k0, self.residual_rate().re, &r));
+                Fl::<Dc, B>::from_vri(&fv, &re, &im)
+            }
         };
         (&out as &dyn Any).downcast_ref::<Fl<T, B>>().copied()
     }
@@ -581,7 +673,9 @@ impl PeriodicLu {
                 }
             }
             let (om0, k0) = (omega.coef_od(0), kappa.coef_od(0));
-            let x = lu.solve_lanes_refine(&r, self.refine.od, |y| r - (d.apply(y).mul_t(om0) + k0 * *y));
+            let x = lu.solve_lanes_refine(&r, self.wide_steps(self.refine.od), |y| {
+                r - (d.apply(y).mul_t(om0) + k0 * *y)
+            });
             f.set_coef_od(j, &x);
         } else if T::VAL_QD {
             let mut r = rhs.coef_qd(j);
@@ -592,7 +686,9 @@ impl PeriodicLu {
                 }
             }
             let (om0, k0) = (omega.coef_qd(0), kappa.coef_qd(0));
-            let x = lu.solve_lanes_refine(&r, self.refine.qd, |y| r - (d.apply(y).mul_t(om0) + k0 * *y));
+            let x = lu.solve_lanes_refine(&r, self.wide_steps(self.refine.qd), |y| {
+                r - (d.apply(y).mul_t(om0) + k0 * *y)
+            });
             f.set_coef_qd(j, &x);
         } else {
             let mut r = rhs.coef(j);
@@ -604,7 +700,7 @@ impl PeriodicLu {
                     r = (r - dfv * od) - kappa.coef(i) * x;
                 }
             }
-            f.set_coef(j, &lu.solve_lanes(&r));
+            f.set_coef(j, &self.solve_dd(lu, d, omega.coef(0), &kappa.coef(0), DD::ZERO, &r));
         }
     }
 }

@@ -40,11 +40,20 @@ fn scalar<T: Probe>(v: f64, t: f64) -> T {
 /// every part of f (value, then the derivative parts).
 fn planted_solve<T: Probe>(parity: Parity, rate: Rate, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<f64> {
     let d = dmat::<B>(parity);
-    planted_solve_by::<T>(parity, rate, setup, &d, &d, &d)
+    planted_solve_by::<T>(parity, rate, setup, &d, &d, &d, PeriodicLu::factor_rate)
 }
 
-/// `planted_solve` on the system whose derivative is `truth` (the right-hand side L f*), by the factors of `factor`
-/// and the solve's derivative `solver`
+/// `planted_solve` by f64 factors (`PeriodicLu::factor_f64`)
+fn planted_solve_f64<T: Probe>(parity: Parity, rate: Rate, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<f64> {
+    let d = dmat::<B>(parity);
+    planted_solve_by::<T>(parity, rate, setup, &d, &d, &d, PeriodicLu::factor_f64)
+}
+
+/// the factorization of omega D + diag kappa at a rate
+type Factorize = fn(&DMat<B>, DD, &[DD], Rate) -> Result<PeriodicLu, String>;
+
+/// `planted_solve` on the system whose derivative is `truth` (the right-hand side L f*), by the factors `how` makes of
+/// `factor` and the solve's derivative `solver`
 fn planted_solve_by<T: Probe>(
     parity: Parity,
     rate: Rate,
@@ -52,6 +61,7 @@ fn planted_solve_by<T: Probe>(
     truth: &impl Derivative<B>,
     factor: &DMat<B>,
     solver: &impl Derivative<B>,
+    how: Factorize,
 ) -> Vec<f64> {
     let np = T::parts().len();
     let parts =
@@ -76,7 +86,7 @@ fn planted_solve_by<T: Probe>(
     let rhs = rate.shift(&fs, truth.apply(&fs).mul_t(omega)) + kappa * fs;
     let kv = kappa.val();
     let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
-    let mut lu = PeriodicLu::factor_rate(factor, omega.val().lane(0), &kd, rate).unwrap();
+    let mut lu = how(factor, omega.val().lane(0), &kd, rate).unwrap();
     setup(&mut lu);
     let f = lu.solve(solver, omega, &kappa, &rhs);
     (0..=np).map(|p| rel_err(&T::get(&f, p), &T::get(&fs, p))).collect()
@@ -87,11 +97,14 @@ fn passes<T: Probe>(e: &[f64]) -> bool {
     e[0] <= T::VAL.bound() && e[1..].iter().all(|&x| x <= T::DER.bound())
 }
 
-/// (lane type, passes, errors) of `planted_solve` on every lane type of the list
+/// (lane type, passes, errors) of `planted_solve`, or of the solve named first, on every lane type of the list
 macro_rules! over_lanes {
     ($parity:expr, $rate:expr, $setup:expr; $($t:ty),*) => {
+        over_lanes!(planted_solve => $parity, $rate, $setup; $($t),*)
+    };
+    ($solve:ident => $parity:expr, $rate:expr, $setup:expr; $($t:ty),*) => {
         vec![$({
-            let e = planted_solve::<$t>($parity, $rate, $setup);
+            let e = $solve::<$t>($parity, $rate, $setup);
             (<$t as Probe>::NAME, passes::<$t>(&e), e)
         }),*]
     };
@@ -101,7 +114,7 @@ macro_rules! over_lanes {
 macro_rules! over_lanes_by {
     ($parity:expr, $truth:expr, $factor:expr, $solver:expr; $($t:ty),*) => {
         vec![$({
-            let e = planted_solve_by::<$t>($parity, Rate::ZERO, &|_| {}, $truth, $factor, $solver);
+            let e = planted_solve_by::<$t>($parity, Rate::ZERO, &|_| {}, $truth, $factor, $solver, PeriodicLu::factor_rate);
             (<$t as Probe>::NAME, passes::<$t>(&e), e)
         }),*]
     };
@@ -159,6 +172,45 @@ fn periodic_solve_control_unrefined_fails() {
             !r.iter().find(|x| x.0 == name).unwrap().1,
             "control did not fire on {name}"
         );
+    }
+}
+
+/// the planted systems by f64 factors in every lane type at rate zero and at the rates its tangents carry
+fn f64_factors(parity: Parity, setup: &dyn Fn(&mut PeriodicLu)) -> Vec<(&'static str, bool, Vec<f64>)> {
+    let real = Rate::new(DD::from_f64(0.37), DD::ZERO);
+    let complex = Rate::new(DD::from_f64(0.37), DD::from_f64(0.81));
+    let mut r = over_lanes!(planted_solve_f64 => parity, Rate::ZERO, setup;
+        DV, QV, OV, Du, Qu, Ou, Dun<2>, Qun<2>, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>);
+    r.extend(over_lanes!(planted_solve_f64 => parity, real, setup; Du, Qu, Ou, Qun<2>, Oun<2>, Dc));
+    r.extend(over_lanes!(planted_solve_f64 => parity, complex, setup; Dc, Qun<2>, Oun<2>));
+    r
+}
+
+/// The planted solves by f64 factors (`PeriodicLu::factor_f64`) on the odd, even and full grids in every lane type,
+/// at rate zero, a real rate and a complex one. Pass: as `periodic_solve_is_planted_in_every_lane`, written before the
+/// first run.
+#[test]
+fn f64_factors_reach_every_lanes_precision() {
+    for parity in [Parity::Odd, Parity::Even, Parity::Full] {
+        let r = f64_factors(parity, &|_| {});
+        show(&format!("f64 factors {parity:?}"), &r);
+        assert!(r.iter().all(|x| x.1), "{parity:?}: a lane type fails");
+    }
+}
+
+/// The control of `f64_factors_reach_every_lanes_precision`: with no step in double-double and the fewest in quad- and
+/// octo-double (two for values and jets, four with tangents) every lane type must fail but the f64 ones, and `Qu` and
+/// `Qun<2>`, which four steps bring to quad-double.
+#[test]
+fn f64_factors_control_unrefined_fails() {
+    let r = f64_factors(Parity::Odd, &|lu| {
+        lu.f64_steps = 0;
+        lu.refine = Refine { qd: 0, od: 0 };
+    });
+    show("f64 factors unrefined", &r);
+    for (name, ok, _) in &r {
+        let enough = matches!(*name, "Fu" | "Fun<2>" | "Qu" | "Qun<2>");
+        assert_eq!(*ok, enough, "control did not fire on {name}");
     }
 }
 
@@ -366,8 +418,9 @@ fn same_bits(a: &[[f64; 8]], b: &[[f64; 8]]) -> bool {
         .all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
 }
 
-/// The order-by-order solve of a jet (`solve_at`) against `solve`: (coefficients that differ in any part, of all)
-fn solve_at_differs<T: Probe>(setup: &dyn Fn(&mut PeriodicLu)) -> (usize, usize) {
+/// The order-by-order solve of a jet (`solve_at`) against `solve`, by the factors `how` makes: (coefficients that
+/// differ in any part, of all)
+fn solve_at_differs<T: Probe>(how: Factorize, setup: &dyn Fn(&mut PeriodicLu)) -> (usize, usize) {
     let parity = Parity::Even;
     let d = dmat::<B>(parity);
     let np = T::parts().len();
@@ -381,7 +434,7 @@ fn solve_at_differs<T: Probe>(setup: &dyn Fn(&mut PeriodicLu)) -> (usize, usize)
     let omega = scalar::<T>(0.9, 0.4);
     let kv = kappa.val();
     let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
-    let lu = PeriodicLu::factor(&d, omega.val().lane(0), &kd).unwrap();
+    let lu = how(&d, omega.val().lane(0), &kd, Rate::ZERO).unwrap();
     let whole = lu.solve(&d, omega, &kappa, &rhs);
     let mut lu_at = lu.clone();
     setup(&mut lu_at);
@@ -395,27 +448,44 @@ fn solve_at_differs<T: Probe>(setup: &dyn Fn(&mut PeriodicLu)) -> (usize, usize)
     (differ, T::NJ)
 }
 
-/// `solve_at`, one jet order at a time, gives `solve`'s coefficients bit for bit on Jet, QJet and OJet. Pass: no
-/// coefficient differs in any part.
+/// `solve_at`, one jet order at a time, gives `solve`'s coefficients bit for bit on Jet, QJet and OJet, by
+/// double-double and by f64 factors. Pass: no coefficient differs in any part.
 #[test]
 fn solve_at_is_solve_bitwise() {
-    let r = [
-        solve_at_differs::<Jet<4>>(&|_| {}),
-        solve_at_differs::<QJet<4>>(&|_| {}),
-        solve_at_differs::<OJet<4>>(&|_| {}),
-    ];
-    println!("coefficients that differ (Jet, QJet, OJet): {r:?}");
-    assert!(r.iter().all(|x| x.0 == 0), "{r:?}");
+    for (name, how) in [
+        ("double-double", PeriodicLu::factor_rate as Factorize),
+        ("f64", PeriodicLu::factor_f64),
+    ] {
+        let r = [
+            solve_at_differs::<Jet<4>>(how, &|_| {}),
+            solve_at_differs::<QJet<4>>(how, &|_| {}),
+            solve_at_differs::<OJet<4>>(how, &|_| {}),
+        ];
+        println!("{name} factors: coefficients that differ (Jet, QJet, OJet): {r:?}");
+        assert!(r.iter().all(|x| x.0 == 0), "{r:?}");
+    }
 }
 
 /// The control of `solve_at_is_solve_bitwise`: with one refinement step fewer in the order-by-order solve, the
 /// orders past 0 must differ on QJet and OJet, and on Jet a differing right-hand side (the coupling dropped, feature
-/// `mutate`) is the control below.
+/// `mutate`) is the control below. By f64 factors too few steps must differ on
+/// all three.
 #[test]
 fn solve_at_control_fewer_steps_differs() {
     let fewer = |lu: &mut PeriodicLu| lu.refine = Refine { qd: 1, od: 3 };
-    let r = [solve_at_differs::<QJet<4>>(&fewer), solve_at_differs::<OJet<4>>(&fewer)];
-    println!("control, one step fewer: coefficients that differ (QJet, OJet): {r:?}");
+    let low = |lu: &mut PeriodicLu| (lu.refine, lu.f64_steps) = (Refine { qd: 0, od: 1 }, 0);
+    let (dd, f64s) = (
+        PeriodicLu::factor_rate as Factorize,
+        PeriodicLu::factor_f64 as Factorize,
+    );
+    let r = [
+        solve_at_differs::<QJet<4>>(dd, &fewer),
+        solve_at_differs::<OJet<4>>(dd, &fewer),
+        solve_at_differs::<Jet<4>>(f64s, &low),
+        solve_at_differs::<QJet<4>>(f64s, &low),
+        solve_at_differs::<OJet<4>>(f64s, &low),
+    ];
+    println!("control, fewer steps: coefficients that differ (QJet, OJet; by f64 factors Jet, QJet, OJet): {r:?}");
     assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
 }
 
@@ -531,7 +601,7 @@ mod controls {
     /// the order-by-order solve with the coupling dropped differs from `solve` on Jet (`solve_at_is_solve_bitwise`)
     #[test]
     fn solve_at_coupling_dropped_differs() {
-        let r = solve_at_differs::<Jet<4>>(&|lu| lu.set_control(Control::PeriodicCoupling));
+        let r = solve_at_differs::<Jet<4>>(PeriodicLu::factor_rate, &|lu| lu.set_control(Control::PeriodicCoupling));
         println!("control, coupling dropped: coefficients that differ (Jet): {r:?}");
         assert!(r.0 > 0, "control did not fire");
     }
