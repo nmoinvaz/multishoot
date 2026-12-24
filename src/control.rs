@@ -109,6 +109,9 @@ pub enum PlaneControl {
     /// |z|^2): on a complex plane the phase of the projection coefficients and of the norms is lost, and the plane's
     /// columns come back in a gauge without the rotation the system gave them (a real plane is unchanged)
     NoConj,
+    /// the source's [`crate::plane::JetSource::limit`] ignored: the steps are those of a source that does not override
+    /// it
+    NoLimit,
 }
 
 /// A deliberate error of the Taylor table ([`crate::table`]): `Wide`, `FractionOne`, `LooseTail`, `IgnoreValidTo` and

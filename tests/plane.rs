@@ -18,6 +18,11 @@
 //! P3: J = P diag(24, 8, -8, -24) P^-1 + x A1 + x^2 A2, k = n = 4, the plane U (unimodular, not orthonormal), to x = 4:
 //! by Liouville ln_vol = int tr J = 3 x^2 / 2 - 2 x^3 / 3 = -56 / 3.
 //!
+//! The limit of a jet source (`JetSource::limit`), checked on P1 through a source that caps every step: the recorded step list
+//! equals an independent simulation of the rule (cap, then the end of the path: a step above 0.6 of the rest becomes half of
+//! it), no step is above its cap, the bars of P1 hold whatever the steps are, a cap above every planner step changes no bit,
+//! and a zero, negative or NaN cap and a cap that cannot move x panic (`limit_*` below; control `NoLimit`).
+//!
 //! The controls (each fails its check; the library's under the feature `mutate`, the wrong inputs always):
 //! `J_gamma` (P1 with gamma_2 scaled by 1 + 1e-6), `J_noQdot` (P2 without the Q'Q^T term), `J_trace` (P3 with
 //! tr A1 off by 1), `wrong_plane` (P1's plane compared with span P[:, 1:3]), `ref_no_gram` (P1's and P2's exact
@@ -29,6 +34,7 @@ use multishoot::multidouble::od::OD;
 use multishoot::multidouble::qd::QD;
 use multishoot::plane::{JetSource, Jets, Plane, Real};
 use multishoot::taylor::Plan;
+use std::cell::RefCell;
 
 /// the lane's parts, and a number from a decimal string (the references' constants, from mpmath)
 trait Lane: Real {
@@ -938,4 +944,357 @@ mod controls {
         on_every_case::<QD>();
         all_cases::<QD>(C::RecipDD, "RecipDD");
     }
+}
+
+// ---------------------------------------------------------------- the limit of a jet source
+
+/// P1's source with a cap on every step, logging each point the plane asks for
+struct Capped<'a> {
+    inner: &'a Poly,
+    cap: fn(f64) -> f64,
+    log: RefCell<Vec<f64>>,
+}
+
+impl<T: Lane> JetSource<T> for Capped<'_> {
+    fn pattern(&self) -> Vec<(usize, usize)> {
+        JetSource::<T>::pattern(self.inner)
+    }
+    fn jets(&self, x0: f64, kj: usize, out: &mut Jets<T>) {
+        self.log.borrow_mut().push(x0);
+        JetSource::<T>::jets(self.inner, x0, kj, out)
+    }
+    fn limit(&self, x0: f64, _dir: f64) -> f64 {
+        (self.cap)(x0)
+    }
+}
+
+/// what a run of P1 through a cap reports
+struct Lim {
+    x0s: Vec<f64>,
+    steps: usize,
+    hmax: f64,
+    plane: f64,
+    ln_err: f64,
+    ln_bar: f64,
+    digest: u64,
+}
+
+/// P1 from `xa` to `xb` through the cap (`no_limit`: with the control that ignores it); the plane and log-volume are those of
+/// P1 whatever the steps: the span of P[:, :2] and `32 (xb - xa) + (1/2) ln 5`
+fn p1_capped<T: Lane>(cap: fn(f64) -> f64, xa: f64, xb: f64, no_limit: bool) -> Lim {
+    let src = Poly {
+        a: vec![p_diag_pinv(&GAMMA)],
+    };
+    let capped = Capped {
+        inner: &src,
+        cap,
+        log: RefCell::new(vec![]),
+    };
+    let basis: Vec<T> = (0..2).flat_map(|c| (0..N).map(move |i| T::from_f64(P[i][c]))).collect();
+    let mut pl = Plane::<T>::new(N, 2, &basis);
+    #[cfg(feature = "mutate")]
+    if no_limit {
+        pl.set_control(multishoot::control::PlaneControl::NoLimit);
+    }
+    #[cfg(not(feature = "mutate"))]
+    assert!(!no_limit, "the control needs the feature mutate");
+    let (plan, kj) = plan_for::<T>();
+    let st = pl.advance(&capped, xa, xb, &plan, kj);
+    let cols: Vec<[T; N]> = [0, 1]
+        .iter()
+        .map(|&c| std::array::from_fn(|i| T::from_f64(P[i][c])))
+        .collect();
+    let exact = T::from_f64(32.0) * (T::from_f64(xb) - T::from_f64(xa)) + T::parse(HALF_LN5);
+    Lim {
+        x0s: capped.log.into_inner(),
+        steps: st.steps,
+        hmax: st.hmax,
+        plane: off_plane(&pl, &cols),
+        ln_err: (pl.ln_vol() - exact).to_f64().abs(),
+        ln_bar: 1e4 * T::EPS * exact.to_f64().abs().max(1.0),
+        digest: digest(&pl),
+    }
+}
+
+/// The step list the rule gives when the cap is below every step of the planner (P1's planner steps are at least 0.058 in
+/// every lane): from `x0` the step is the cap, then the end of the path (a step that reaches the rest takes it; one above
+/// 0.6 of it takes half of it), then the endpoint moved in by ulps while it is past the cap (`nudge`)
+fn simulate(cap: fn(f64) -> f64, xa: f64, xb: f64, nudge: bool) -> Vec<f64> {
+    let dir = if xb >= xa { 1.0 } else { -1.0 };
+    let mut list = vec![];
+    let mut x0 = xa;
+    while (xb - x0) * dir > 0.0 {
+        list.push(x0);
+        let lim = cap(x0);
+        let mut h = lim;
+        let rest = (xb - x0) * dir;
+        if h >= rest {
+            h = rest;
+        } else if h > 0.6 * rest {
+            h = 0.5 * rest;
+        }
+        let mut x1 = if h == rest { xb } else { x0 + dir * h };
+        while nudge && x1 != x0 && (x1 - x0) * dir > lim {
+            x1 = if dir > 0.0 { x1.next_down() } else { x1.next_up() };
+        }
+        x0 = x1;
+    }
+    list
+}
+
+const ULP1: f64 = 1.0 / 4503599627370496.0;
+const ULP3: f64 = 2.0 * ULP1;
+
+fn cap_040(_: f64) -> f64 {
+    0.04
+}
+fn cap_050(_: f64) -> f64 {
+    0.05
+}
+/// 0.03 below 0.5 and 0.05 from it on
+fn cap_step(x: f64) -> f64 {
+    if x < 0.5 {
+        0.03
+    } else {
+        0.05
+    }
+}
+fn cap_ulp(_: f64) -> f64 {
+    ULP1
+}
+/// 1.6 ulps of the numbers in [2, 4): x + cap rounds to two ulps, past the cap
+fn cap_16ulp(_: f64) -> f64 {
+    1.6 * ULP3
+}
+
+/// the cases: (name, cap, xa, xb)
+type CapCase = (&'static str, fn(f64) -> f64, f64, f64);
+const CAP_CASES: [CapCase; 7] = [
+    ("A constant 0.04", cap_040, 0.0, 1.3),
+    ("B 0.03 then 0.05", cap_step, 0.0, 1.3),
+    // 0.13: a cap of 0.05 leaves 0.08, above 0.6 of which it is: half of the rest, 0.04, twice
+    ("C the end rule", cap_050, 0.0, 0.13),
+    ("D backward", cap_050, 0.13, 0.0),
+    ("E four ulps", cap_ulp, 1.0, 1.0 + 4.0 * ULP1),
+    ("E' four ulps backward", cap_ulp, 1.0 + 4.0 * ULP1, 1.0),
+    ("F a rounded endpoint", cap_16ulp, 3.0, 3.0 + 3.0 * ULP3),
+];
+
+/// L1. For each case in each lane: the plane's step list is the independent simulation's, bit for bit; every step is at
+/// most its cap; the plane has the bars of P1 (plane 1e4 eps, log-volume 1e4 eps max(1, exact)); the longest step is at most
+/// the largest cap
+fn limit_steps<T: Lane>() {
+    for (name, cap, xa, xb) in CAP_CASES {
+        let r = p1_capped::<T>(cap, xa, xb, false);
+        let want = simulate(cap, xa, xb, true);
+        println!(
+            "L1 {name} {}: {} steps (simulated {}), hmax {:.3e}, plane {:.3e}, ln_vol error {:.3e} (bar {:.3e})",
+            T::NAME,
+            r.steps,
+            want.len(),
+            r.hmax,
+            r.plane,
+            r.ln_err,
+            r.ln_bar
+        );
+        assert_eq!(r.x0s, want, "L1 {name} {}: the step list", T::NAME);
+        assert_eq!(r.steps, want.len());
+        let dir = if xb >= xa { 1.0 } else { -1.0 };
+        for (j, &x0) in r.x0s.iter().enumerate() {
+            let x1 = r.x0s.get(j + 1).copied().unwrap_or(xb);
+            assert!(
+                (x1 - x0) * dir > 0.0 && (x1 - x0) * dir <= cap(x0),
+                "L1 {name}: step {j} from {x0:e} to {x1:e}"
+            );
+        }
+        assert!(
+            r.plane <= 1e4 * T::EPS && r.ln_err <= r.ln_bar,
+            "L1 {name} {}: bars",
+            T::NAME
+        );
+    }
+}
+
+#[test]
+fn limit_steps_f64() {
+    limit_steps::<f64>();
+}
+
+#[test]
+fn limit_steps_dd() {
+    limit_steps::<DD>();
+}
+
+#[test]
+fn limit_steps_qd() {
+    limit_steps::<QD>();
+}
+
+/// The expected lists of the two end cases, written out: the end rule (C) takes 0.05, 0.04, 0.04; a rounded endpoint (F)
+/// is moved in, 3, 3 + u, 3 + 2u (u = 2^-51), and not left at 3 + 2u from the start
+#[test]
+fn limit_expected_lists() {
+    assert_eq!(simulate(cap_050, 0.0, 0.13, true), vec![0.0, 0.05, 0.05 + 0.04]);
+    let u = ULP3;
+    assert_eq!(
+        simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, true),
+        vec![3.0, 3.0 + u, 3.0 + 2.0 * u]
+    );
+    // without the nudge the first step ends 2u from the start, past the cap
+    assert_eq!(simulate(cap_16ulp, 3.0, 3.0 + 3.0 * u, false), vec![3.0, 3.0 + 2.0 * u]);
+    // four ulps: one ulp each, forward and backward
+    let four: Vec<f64> = (0..4).map(|i| 1.0 + i as f64 * ULP1).collect();
+    assert_eq!(simulate(cap_ulp, 1.0, 1.0 + 4.0 * ULP1, true), four);
+}
+
+/// L1's wrong inputs, each failing the comparison: a cap 10% above the source's in the simulation (case A) and a simulation
+/// without the nudge (case F)
+#[test]
+fn limit_steps_wrong_inputs() {
+    fn cap_044(_: f64) -> f64 {
+        0.044
+    }
+    let r = p1_capped::<f64>(cap_040, 0.0, 1.3, false);
+    assert_ne!(r.x0s, simulate(cap_044, 0.0, 1.3, true));
+    let r = p1_capped::<f64>(cap_16ulp, 3.0, 3.0 + 3.0 * ULP3, false);
+    assert_ne!(r.x0s, simulate(cap_16ulp, 3.0, 3.0 + 3.0 * ULP3, false));
+}
+
+/// L1's control (feature `mutate`): with the cap ignored the step list is not the simulation's and some step is above its
+/// cap, in every case and lane (the planner's steps, 0.058 and more, are above every cap here or reach the end of the path
+/// in one step)
+#[cfg(feature = "mutate")]
+fn limit_steps_no_limit<T: Lane>() {
+    for (name, cap, xa, xb) in CAP_CASES {
+        let r = p1_capped::<T>(cap, xa, xb, true);
+        let want = simulate(cap, xa, xb, true);
+        let dir = if xb >= xa { 1.0 } else { -1.0 };
+        let above = r.x0s.iter().enumerate().any(|(j, &x0)| {
+            let x1 = r.x0s.get(j + 1).copied().unwrap_or(xb);
+            (x1 - x0) * dir > cap(x0)
+        });
+        println!(
+            "L1 control NoLimit {name} {}: {} steps against {}, a step above its cap: {above}",
+            T::NAME,
+            r.steps,
+            want.len()
+        );
+        assert!(
+            r.x0s != want && above,
+            "NoLimit {name} {}: the check did not fire",
+            T::NAME
+        );
+    }
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn limit_no_limit_f64() {
+    limit_steps_no_limit::<f64>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn limit_no_limit_dd() {
+    limit_steps_no_limit::<DD>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn limit_no_limit_qd() {
+    limit_steps_no_limit::<QD>();
+}
+
+fn cap_huge(_: f64) -> f64 {
+    1e9
+}
+fn cap_inf(_: f64) -> f64 {
+    f64::INFINITY
+}
+fn cap_max(_: f64) -> f64 {
+    f64::MAX
+}
+
+/// L2. A cap above every planner step changes no bit: P1 on [0, 12] through caps of 1e9, f64::MAX and infinity has the
+/// digest, step count and hmax of P1 as `p1` runs it (a source that does not override `limit`); a binding cap of 0.04 does
+/// not (the comparison can fail)
+fn limit_unbound<T: Lane>() {
+    let base = p1::<T>(Opts::new());
+    for (name, cap) in [
+        ("1e9", cap_huge as fn(f64) -> f64),
+        ("f64::MAX", cap_max),
+        ("infinity", cap_inf),
+    ] {
+        let r = p1_capped::<T>(cap, 0.0, 12.0, false);
+        println!(
+            "L2 {name} {}: digest {:016x} (P1 {:016x}), steps {}",
+            T::NAME,
+            r.digest,
+            base.digest,
+            r.steps
+        );
+        assert_eq!(
+            (r.digest, r.steps, r.hmax),
+            (base.digest, base.steps, base.hmax),
+            "L2 {name} {}",
+            T::NAME
+        );
+    }
+    let r = p1_capped::<T>(cap_040, 0.0, 12.0, false);
+    assert_ne!(r.digest, base.digest, "L2: a binding cap left the digest as it was");
+}
+
+#[test]
+fn limit_unbound_f64() {
+    limit_unbound::<f64>();
+}
+
+#[test]
+fn limit_unbound_dd() {
+    limit_unbound::<DD>();
+}
+
+#[test]
+fn limit_unbound_qd() {
+    limit_unbound::<QD>();
+}
+
+fn cap_zero(_: f64) -> f64 {
+    0.0
+}
+fn cap_nan(_: f64) -> f64 {
+    f64::NAN
+}
+fn cap_neg(_: f64) -> f64 {
+    -1.0
+}
+/// a quarter of an ulp of 1: x0 + cap is x0
+fn cap_tiny(_: f64) -> f64 {
+    0.25 * ULP1
+}
+
+/// L3. A limit that is zero, NaN or negative stops the stepper with a message that names it; a positive limit that cannot
+/// move x (below half an ulp of x0) stops it with the message of a step that does not move x. Neither is rounded up.
+#[test]
+#[should_panic(expected = "limit 0e0 at x = 1 is not positive")]
+fn limit_zero_panics() {
+    p1_capped::<f64>(cap_zero, 1.0, 2.0, false);
+}
+
+#[test]
+#[should_panic(expected = "limit NaN at x = 1 is not positive")]
+fn limit_nan_panics() {
+    p1_capped::<f64>(cap_nan, 1.0, 2.0, false);
+}
+
+#[test]
+#[should_panic(expected = "limit -1e0 at x = 1 is not positive")]
+fn limit_negative_panics() {
+    p1_capped::<DD>(cap_neg, 1.0, 2.0, false);
+}
+
+#[test]
+#[should_panic(expected = "does not move x = 1")]
+fn limit_below_half_ulp_panics() {
+    p1_capped::<f64>(cap_tiny, 1.0, 2.0, false);
 }

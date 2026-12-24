@@ -322,6 +322,14 @@ pub trait JetSource<T: Real> {
     /// Coefficients 0..kj of every entry of the pattern about x0, in the same order as `pattern`: `out.ent[e].c[..n]` and
     /// `out.ent[e].n`, `n <= kj`. A constant entry has n = 1.
     fn jets(&self, x0: f64, kj: usize, out: &mut Jets<T>);
+    /// The longest step from `x0` in the direction `dir` (+1 or -1) over which the jets from `jets(x0, ..)` may be used:
+    /// a positive distance, infinity (the default) where the source has no limit. [`Plane::advance`] reads it at the
+    /// start of every step, after `jets`, and takes no step longer than it: the step the planner chose is cut to it
+    /// before the end of the path is considered. A source whose coefficients are stored series with a finite radius of
+    /// convergence, as [`crate::table::TableJets`], returns the distance from `x0` to the end of that radius.
+    fn limit(&self, _x0: f64, _dir: f64) -> f64 {
+        f64::INFINITY
+    }
 }
 
 /// What an [`Plane::advance`] did
@@ -498,9 +506,16 @@ impl<T: Real> Plane<T> {
     /// that would leave less than 40% of the rest becomes half the rest, as [`crate::taylor::plan_path`]'s. After
     /// every step the plane is orthonormalized and `sum ln R_ii` added to the log-volume.
     ///
+    /// A step is also at most `src.limit(x0, dir)` ([`JetSource::limit`]), whatever the plan allows: the planner's step
+    /// is cut to it first, then the end of the path is considered (a step that would leave less than 40% of the rest
+    /// still becomes half the rest, which is shorter). A step that comes out longer than the limit by the rounding of
+    /// its endpoint is moved inward by ulps. A source that does not override `limit` is not capped, and the steps are
+    /// the same bits as without the method.
+    ///
     /// # Panics
     /// An end that is not finite, `plan.kt < 2`, `kj` outside 1..=kt, a tol or hmax not positive, a Taylor
-    /// coefficient that is not finite, a step that is not positive or does not move x, and columns that become
+    /// coefficient that is not finite, a step that is not positive or does not move x (a limit below half an ulp of
+    /// x, which is not rounded up), a limit that is not positive (zero, negative or NaN), and columns that become
     /// dependent.
     pub fn advance<S: JetSource<T>>(&mut self, src: &S, xa: f64, xb: f64, plan: &Plan, kj: usize) -> Stats {
         assert!(
@@ -581,13 +596,23 @@ impl<T: Real> Plane<T> {
                 h > 0.0,
                 "Plane::advance: step {h:e} at x = {x0} (a Taylor coefficient not finite, or tol too small)"
             );
+            let lim = self.limit_of(src, x0, dir);
+            assert!(
+                lim > 0.0,
+                "Plane::advance: the source's limit {lim:e} at x = {x0} is not positive"
+            );
+            h = h.min(lim);
             let rest = (xb - x0) * dir;
             if h >= rest {
                 h = rest;
             } else if h > 0.6 * rest {
                 h = 0.5 * rest;
             }
-            let x1 = if h == rest { xb } else { x0 + dir * h };
+            let mut x1 = if h == rest { xb } else { x0 + dir * h };
+            // the endpoint is rounded to an f64: a step that came out longer than the limit is moved inward
+            while x1 != x0 && (x1 - x0) * dir > lim {
+                x1 = if dir > 0.0 { x1.next_down() } else { x1.next_up() };
+            }
             assert!(x1 != x0, "Plane::advance: step {h:e} does not move x = {x0}");
             let hh = T::from_f64(x1) - T::from_f64(x0);
             let top = self.horner_top(kt);
@@ -617,6 +642,16 @@ impl<T: Real> Plane<T> {
             self.add_ln(&diag);
         }
         st
+    }
+
+    /// the source's limit of a step from `x0`; infinity under the control `NoLimit`
+    #[allow(unused_variables)]
+    fn limit_of<S: JetSource<T>>(&self, src: &S, x0: f64, dir: f64) -> f64 {
+        #[cfg(feature = "mutate")]
+        if self.control == crate::control::PlaneControl::NoLimit {
+            return f64::INFINITY;
+        }
+        src.limit(x0, dir)
     }
 
     /// adds the logs of an orthonormalization's diagonal to the log-volume
