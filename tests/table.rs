@@ -1299,6 +1299,40 @@ fn reach_row<T: Lane>(via: Via, fraction: f64, last: usize, o: &Ph) {
 
 const FRACTIONS: [f64; 4] = [0.3, 0.5, 0.7, 1.0];
 
+/// L5's check on a plane's steps: none past the width, and the largest reach at most the width
+fn within_width(past: usize, reach: f64) -> bool {
+    past == 0 && reach <= 1.0 + 1e-12
+}
+
+/// L5's check fed known steps through `reach_of`: from the start of PH's first table step to half its width (reach 0.5),
+/// to its width (1) and to 1.5 times it, which must fail
+#[test]
+fn reach_check_controls() {
+    let m = m_matrix();
+    let funcs = m
+        .iter()
+        .flatten()
+        .filter(|&&v| v != 0.0)
+        .map(|&v| Func::Scaled(v))
+        .collect();
+    let src = Src {
+        funcs,
+        valid: Valid::Never,
+        nan: None,
+    };
+    let o = Opts::new(Plan::optimal_kt(100.0 * f64::EPSILON) + 12, f64::EPSILON);
+    let tab = Table::<f64>::build(&src, 1e-3, 40.0, &o).unwrap();
+    let (s, _) = tab.bounds(0);
+    let w = tab.width(0);
+    for (frac, past, ok) in [(0.5, 0, true), (1.0, 0, true), (1.5, 1, false)] {
+        let (p, reach) = reach_of(&tab, &[s], s + frac * w);
+        println!("L5 control: a step to {frac} w gives {p} past, reach {reach}");
+        assert_eq!(p, past, "steps past w for a step to {frac} w");
+        assert!((reach - frac).abs() <= 1e-12, "reach {reach} for a step to {frac} w");
+        assert_eq!(within_width(p, reach), ok, "the check on a step to {frac} w");
+    }
+}
+
 /// L5. PH at the fractions 0.3, 0.5, 0.7 and 1.0, at `last` 2 (the setting of #192's reach table) and 4 (the default), in the
 /// lane, through `TableJets` with its limit: no plane step ends past the width of the table step that holds its start
 /// (more than 4 ulps) and the bars of C4 pass; the uncapped rows are printed beside.
@@ -1309,17 +1343,11 @@ fn ph_limit<T: Lane>() {
             let free = ph_run::<T>(Ctl::None, fraction, Some(last), Via::Bare);
             reach_row::<T>(Via::Jets, fraction, last, &o);
             reach_row::<T>(Via::Bare, fraction, last, &free);
-            assert_eq!(
-                o.past,
-                0,
-                "PH {} last {last} fraction {fraction}: {} steps past w",
-                T::NAME,
-                o.past
-            );
             assert!(
-                o.reach <= 1.0 + 1e-12,
-                "PH {} fraction {fraction}: reach {}",
+                within_width(o.past, o.reach),
+                "PH {} last {last} fraction {fraction}: {} steps past w, reach {}",
                 T::NAME,
+                o.past,
                 o.reach
             );
             assert!(
@@ -1352,9 +1380,9 @@ fn ph_limit_qd() {
 /// D0. A caller that does not override `limit` (`Bare`) gets the bits it got before the method existed: the digest of the
 /// plane (every part of its columns and of its log-volume) after PH at fraction 0.3, default `last`, and the step count,
 /// as recorded on multishoot main 46fe659 (x86_64, default build; the same on every backend). In f64 the cap never binds
-/// at 0.3 (no step reaches the width), so `TableJets` gives the same digest; in dd and qd it binds and the digest differs
-/// (the check can fail).
-fn ph_digest<T: Lane>(want: u64, steps: usize, jets_equal: bool) {
+/// at 0.3 (no step reaches the width), so `TableJets` gives the same digest; in dd and qd it binds, and the capped digest
+/// and step count are pinned as recorded on aarch64 (NEON) and equal on x86_64, so they must match on every backend.
+fn ph_digest<T: Lane>(want: u64, steps: usize, jets_want: u64, jets_steps: usize) {
     let b = ph_run::<T>(Ctl::None, 0.3, None, Via::Bare);
     println!(
         "D0 {} Bare: digest {:016x}, plane steps {}",
@@ -1376,27 +1404,26 @@ fn ph_digest<T: Lane>(want: u64, steps: usize, jets_equal: bool) {
         j.plane_steps
     );
     assert_eq!(
-        j.digest == b.digest,
-        jets_equal,
-        "PH {}: the capped digest {:016x}",
-        T::NAME,
-        j.digest
+        (j.digest, j.plane_steps),
+        (jets_want, jets_steps),
+        "PH {}: the capped plane changed",
+        T::NAME
     );
 }
 
 #[test]
 fn ph_uncapped_digest_f64() {
-    ph_digest::<f64>(0xced1c61be47262de, 86, true);
+    ph_digest::<f64>(0xced1c61be47262de, 86, 0xced1c61be47262de, 86);
 }
 
 #[test]
 fn ph_uncapped_digest_dd() {
-    ph_digest::<DD>(0xe00b4ed3f3c78276, 90, false);
+    ph_digest::<DD>(0xe00b4ed3f3c78276, 90, 0x0d1beb3e29f708bc, 91);
 }
 
 #[test]
 fn ph_uncapped_digest_qd() {
-    ph_digest::<QD>(0x96c9a0ca84fa7d58, 95, false);
+    ph_digest::<QD>(0x96c9a0ca84fa7d58, 95, 0xcebdf13dd442dce5, 98);
 }
 
 /// The control `NoLimit` (feature `mutate`) through `TableJets`: its plane steps are those of `Bare` bit for bit (the
