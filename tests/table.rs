@@ -40,7 +40,7 @@
 use multishoot::multidouble::dd::DD;
 use multishoot::multidouble::od::OD;
 use multishoot::multidouble::qd::QD;
-use multishoot::plane::{Plane, Real};
+use multishoot::plane::{JetSource, Jets, Plane, Real};
 use multishoot::table::{shift, Error, Opts, SeriesSource, Table, TableJets};
 use multishoot::taylor::Plan;
 
@@ -1042,9 +1042,96 @@ struct Ph {
     table_steps: usize,
     plane_steps: usize,
     c3: Vec<String>,
+    /// the plane steps' start points as the plane asked for them (xb ends the last); read by the controls
+    #[allow(dead_code)]
+    x0s: Vec<f64>,
+    /// the plane steps that end past the width of the table step that holds their start
+    past: usize,
+    /// the largest reach: |x1 - start| / width of the table step that holds the step's start
+    reach: f64,
+    /// FNV-1a over the plane's columns and log-volume
+    digest: u64,
 }
 
-fn ph<T: Lane>(ctl: Ctl) -> Ph {
+/// A source that gives its inner source's pattern and jets and nothing else: a caller that does not override `limit`
+struct Bare<'a, S>(&'a S);
+
+impl<T: Real, S: JetSource<T>> JetSource<T> for Bare<'_, S> {
+    fn pattern(&self) -> Vec<(usize, usize)> {
+        self.0.pattern()
+    }
+    fn jets(&self, x0: f64, kj: usize, out: &mut Jets<T>) {
+        self.0.jets(x0, kj, out)
+    }
+}
+
+/// A source that logs each point the plane asks its jets at
+struct Recorder<'a, S> {
+    inner: &'a S,
+    log: std::cell::RefCell<Vec<f64>>,
+}
+
+impl<T: Real, S: JetSource<T>> JetSource<T> for Recorder<'_, S> {
+    fn pattern(&self) -> Vec<(usize, usize)> {
+        self.inner.pattern()
+    }
+    fn jets(&self, x0: f64, kj: usize, out: &mut Jets<T>) {
+        self.log.borrow_mut().push(x0);
+        self.inner.jets(x0, kj, out)
+    }
+    fn limit(&self, x0: f64, dir: f64) -> f64 {
+        self.inner.limit(x0, dir)
+    }
+}
+
+/// FNV-1a over the bits of every part of the plane's columns and of its log-volume
+fn plane_digest<T: Lane>(p: &Plane<T>) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut eat = |x: f64| {
+        for b in x.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    for &x in p.columns() {
+        x.parts().into_iter().for_each(&mut eat);
+    }
+    p.ln_vol().parts().into_iter().for_each(&mut eat);
+    h
+}
+
+/// The steps of a plane that end past the width of their table step, and the largest reach: step j runs from `x0s[j]` to
+/// `x0s[j + 1]` (the last to `xb`), the table step `i` holds `x0s[j]`, the reach is |x1 - start_i| / width_i. A step is past
+/// the width where |x1 - start_i| - width_i > 4 2^-52 max(|x1|, |start_i|): the table's endpoint is a rounded f64.
+fn reach_of<T: Lane>(tab: &Table<T>, x0s: &[f64], xb: f64) -> (usize, f64) {
+    let mut past = 0;
+    let mut worst = 0.0f64;
+    for (j, &x0) in x0s.iter().enumerate() {
+        let x1 = x0s.get(j + 1).copied().unwrap_or(xb);
+        let i = tab.find(x0).expect("a plane step starts inside the table");
+        let (s, _) = tab.bounds(i);
+        let w = tab.width(i);
+        let d = (x1 - s).abs();
+        worst = worst.max(d / w);
+        if d - w > 4.0 * f64::EPSILON * x1.abs().max(s.abs()) {
+            past += 1;
+        }
+    }
+    (past, worst)
+}
+
+/// How the plane reaches the table: through `TableJets` itself, or through `Bare`, which hides everything but the jets
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Via {
+    Jets,
+    Bare,
+    /// `TableJets` with the plane's control `NoLimit` (feature `mutate`)
+    #[allow(dead_code)]
+    NoLimit,
+}
+
+/// PH at a fraction and `last` (None: the default) through `via`
+fn ph_run<T: Lane>(ctl: Ctl, fraction: f64, last: Option<usize>, via: Via) -> Ph {
     let (xa, xb) = (1e-3, 40.0);
     let m = m_matrix();
     let mut pattern = vec![];
@@ -1061,6 +1148,10 @@ fn ph<T: Lane>(ctl: Ctl) -> Ph {
     let kt = Plan::optimal_kt(tol);
     #[allow(unused_mut)]
     let mut o = Opts::new(kt + 12, T::EPS);
+    o.fraction = fraction;
+    if let Some(l) = last {
+        o.last = l;
+    }
     #[cfg(feature = "mutate")]
     {
         o.control = ctl.lib();
@@ -1076,17 +1167,53 @@ fn ph<T: Lane>(ctl: Ctl) -> Ph {
     let jets = TableJets::new(&tab, pattern);
     let basis: Vec<T> = (0..2).flat_map(|c| (0..N).map(move |i| T::from_f64(P[i][c]))).collect();
     let mut pl = Plane::<T>::new(N, 2, &basis);
-    let st = pl.advance(&jets, xa, xb, &Plan { kt, tol, hmax: 1.0 }, kt);
+    let plan = Plan { kt, tol, hmax: 1.0 };
+    let (st, x0s) = match via {
+        Via::Jets => {
+            let rec = Recorder {
+                inner: &jets,
+                log: Default::default(),
+            };
+            let st = pl.advance(&rec, xa, xb, &plan, kt);
+            (st, rec.log.into_inner())
+        }
+        Via::NoLimit => {
+            #[cfg(feature = "mutate")]
+            pl.set_control(multishoot::control::PlaneControl::NoLimit);
+            #[cfg(not(feature = "mutate"))]
+            panic!("Via::NoLimit needs the feature mutate");
+            #[cfg(feature = "mutate")]
+            {
+                let rec = Recorder {
+                    inner: &jets,
+                    log: Default::default(),
+                };
+                let st = pl.advance(&rec, xa, xb, &plan, kt);
+                (st, rec.log.into_inner())
+            }
+        }
+        Via::Bare => {
+            let bare = Bare(&jets);
+            let rec = Recorder {
+                inner: &bare,
+                log: Default::default(),
+            };
+            let st = pl.advance(&rec, xa, xb, &plan, kt);
+            (st, rec.log.into_inner())
+        }
+    };
     let plane = off_plane(&pl);
     // the plane's volume gains (-1 - 2) ln(xb / xa) from the basis' (1/2) ln 5
     let exact = T::parse(HALF_LN5) - T::from_f64(3.0) * (T::from_f64(xb) / T::from_f64(xa)).ln();
     let ln_err = (pl.ln_vol() - exact).to_f64().abs();
-    let c3 = if ctl == Ctl::None {
+    let c3 = if ctl == Ctl::None && fraction == 0.3 && last.is_none() {
         // the prototype's table of M / x has the same widths as the table of 1/x (the entries only scale it)
         c3::<T>("PH", &tab)
     } else {
         vec![]
     };
+    let (past, reach) = reach_of(&tab, &x0s, xb);
+    assert_eq!(x0s.len(), st.steps);
     Ph {
         plane,
         ln_err,
@@ -1094,7 +1221,15 @@ fn ph<T: Lane>(ctl: Ctl) -> Ph {
         table_steps: tab.steps(),
         plane_steps: st.steps,
         c3,
+        x0s,
+        past,
+        reach,
+        digest: plane_digest(&pl),
     }
+}
+
+fn ph<T: Lane>(ctl: Ctl) -> Ph {
+    ph_run::<T>(ctl, 0.3, None, Via::Jets)
 }
 
 fn ph_passes<T: Lane>(o: &Ph) -> bool {
@@ -1142,6 +1277,337 @@ fn ph_dd() {
 #[test]
 fn ph_qd() {
     ph_pass::<QD>();
+}
+
+/// One row of the reach table: the plane steps past the table's width and the largest reach
+fn reach_row<T: Lane>(via: Via, fraction: f64, last: usize, o: &Ph) {
+    println!(
+        "REACH {} {via:?} last {last} fraction {fraction}: table steps {}, plane steps {}, past w {}, max reach/w {:.4}, plane error {:.3e} (bar {:.3e}), ln_vol error {:.3e} (bar {:.3e}), bars {}, digest {:016x}",
+        T::NAME,
+        o.table_steps,
+        o.plane_steps,
+        o.past,
+        o.reach,
+        o.plane,
+        1e4 * T::EPS,
+        o.ln_err,
+        o.ln_bar,
+        if ph_passes::<T>(o) { "pass" } else { "FAIL" },
+        o.digest
+    );
+}
+
+const FRACTIONS: [f64; 4] = [0.3, 0.5, 0.7, 1.0];
+
+/// L5. PH at the fractions 0.3, 0.5, 0.7 and 1.0, at `last` 2 (the setting of #192's reach table) and 4 (the default), in the
+/// lane, through `TableJets` with its limit: no plane step ends past the width of the table step that holds its start
+/// (more than 4 ulps) and the bars of C4 pass; the uncapped rows are printed beside.
+fn ph_limit<T: Lane>() {
+    for last in [2usize, 4] {
+        for fraction in FRACTIONS {
+            let o = ph_run::<T>(Ctl::None, fraction, Some(last), Via::Jets);
+            let free = ph_run::<T>(Ctl::None, fraction, Some(last), Via::Bare);
+            reach_row::<T>(Via::Jets, fraction, last, &o);
+            reach_row::<T>(Via::Bare, fraction, last, &free);
+            assert_eq!(
+                o.past,
+                0,
+                "PH {} last {last} fraction {fraction}: {} steps past w",
+                T::NAME,
+                o.past
+            );
+            assert!(
+                o.reach <= 1.0 + 1e-12,
+                "PH {} fraction {fraction}: reach {}",
+                T::NAME,
+                o.reach
+            );
+            assert!(
+                ph_passes::<T>(&o),
+                "PH {} last {last} fraction {fraction}: plane {:e}, ln_vol {:e} (bar {:e})",
+                T::NAME,
+                o.plane,
+                o.ln_err,
+                o.ln_bar
+            );
+        }
+    }
+}
+
+#[test]
+fn ph_limit_f64() {
+    ph_limit::<f64>();
+}
+
+#[test]
+fn ph_limit_dd() {
+    ph_limit::<DD>();
+}
+
+#[test]
+fn ph_limit_qd() {
+    ph_limit::<QD>();
+}
+
+/// D0. A caller that does not override `limit` (`Bare`) gets the bits it got before the method existed: the digest of the
+/// plane (every part of its columns and of its log-volume) after PH at fraction 0.3, default `last`, and the step count,
+/// as recorded on multishoot main 46fe659 (x86_64, default build; the same on every backend). In f64 the cap never binds
+/// at 0.3 (no step reaches the width), so `TableJets` gives the same digest; in dd and qd it binds and the digest differs
+/// (the check can fail).
+fn ph_digest<T: Lane>(want: u64, steps: usize, jets_equal: bool) {
+    let b = ph_run::<T>(Ctl::None, 0.3, None, Via::Bare);
+    println!(
+        "D0 {} Bare: digest {:016x}, plane steps {}",
+        T::NAME,
+        b.digest,
+        b.plane_steps
+    );
+    assert_eq!(
+        (b.digest, b.plane_steps),
+        (want, steps),
+        "PH {}: the uncapped plane changed",
+        T::NAME
+    );
+    let j = ph_run::<T>(Ctl::None, 0.3, None, Via::Jets);
+    println!(
+        "D0 {} Jets: digest {:016x}, plane steps {}",
+        T::NAME,
+        j.digest,
+        j.plane_steps
+    );
+    assert_eq!(
+        j.digest == b.digest,
+        jets_equal,
+        "PH {}: the capped digest {:016x}",
+        T::NAME,
+        j.digest
+    );
+}
+
+#[test]
+fn ph_uncapped_digest_f64() {
+    ph_digest::<f64>(0xced1c61be47262de, 86, true);
+}
+
+#[test]
+fn ph_uncapped_digest_dd() {
+    ph_digest::<DD>(0xe00b4ed3f3c78276, 90, false);
+}
+
+#[test]
+fn ph_uncapped_digest_qd() {
+    ph_digest::<QD>(0x96c9a0ca84fa7d58, 95, false);
+}
+
+/// The control `NoLimit` (feature `mutate`) through `TableJets`: its plane steps are those of `Bare` bit for bit (the
+/// identity), so it reproduces the uncapped reach table, declared from the record of main (before the cap existed): steps past
+/// w in f64 at 0.5, 0.7 and 1.0 and in dd and qd at every fraction; the bars fail in dd at 0.7 and 1.0 and in qd at 0.5, 0.7
+/// and 1.0, and pass in f64 at every fraction. Each cell of the plane's check "no step past w" and of the bars must come out
+/// as declared, so the check fires where it should and is silent where the steps do not reach.
+#[cfg(feature = "mutate")]
+fn ph_nolimit<T: Lane>() {
+    // (fraction, steps past w expected > 0, bars expected to fail)
+    let declared = |fraction: f64| -> (bool, bool) {
+        match (T::NAME, fraction) {
+            ("f64", f) => (f > 0.3, false),
+            ("dd", f) => (true, f >= 0.7),
+            ("qd", f) => (true, f >= 0.5),
+            _ => unreachable!(),
+        }
+    };
+    for last in [2usize, 4] {
+        for fraction in FRACTIONS {
+            let o = ph_run::<T>(Ctl::None, fraction, Some(last), Via::NoLimit);
+            let free = ph_run::<T>(Ctl::None, fraction, Some(last), Via::Bare);
+            reach_row::<T>(Via::NoLimit, fraction, last, &o);
+            assert_eq!(
+                o.x0s,
+                free.x0s,
+                "NoLimit {} fraction {fraction}: the steps are not the uncapped ones",
+                T::NAME
+            );
+            assert_eq!(o.digest, free.digest);
+            let (past, fails) = declared(fraction);
+            assert_eq!(
+                o.past > 0,
+                past,
+                "NoLimit {} fraction {fraction}: {} past w",
+                T::NAME,
+                o.past
+            );
+            assert_eq!(
+                !ph_passes::<T>(&o),
+                fails,
+                "NoLimit {} fraction {fraction}: the bars",
+                T::NAME
+            );
+        }
+    }
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn ph_nolimit_f64() {
+    ph_nolimit::<f64>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn ph_nolimit_dd() {
+    ph_nolimit::<DD>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn ph_nolimit_qd() {
+    ph_nolimit::<QD>();
+}
+
+// ---------------------------------------------------------------- L4: TableJets::limit
+
+/// The limit of a step from `x0` along `dir` as §3 of the note defines it, from the table's bounds and width only:
+/// `max(width - (x0 - start) dir, |far edge - x0|)`, the far edge the end along the table's direction and the start against it
+fn limit_formula<T: Lane>(tab: &Table<T>, i: usize, x0: f64, dir: f64) -> f64 {
+    let (s, e) = tab.bounds(i);
+    let far = if dir == tab.direction() { e } else { s };
+    (tab.width(i) - (x0 - s) * dir).max((far - x0).abs())
+}
+
+/// A claimed limit: from the table, its `TableJets`, `x0` and `dir`
+type Claim<T> = dyn Fn(&Table<T>, &TableJets<T>, f64, f64) -> f64;
+
+/// L4. The violations of `claimed(x0, dir)` against the formula at the samples of every step of the table of PA: the start,
+/// a quarter, a half and three quarters of the step, the last f64 before its end, and the end (which belongs to the next
+/// step), in both directions. Also, in the direction of the table: the value is positive, the
+/// reach `|x0 - start| + limit` exceeds the width by at most 4 ulps, the start's limit is the width (at least it at a fraction
+/// of 1, where the floor can raise it by the rounding of the end), and at fractions below 1 the limit is `Table::headroom`.
+/// The number of samples where the claimed value is not the formula's (bitwise) is returned with the properties' violations.
+fn limit_violations<T: Lane>(fraction: f64, claimed: &Claim<T>) -> (Vec<String>, usize) {
+    let case = case_named("PA");
+    let mut o = opts_for::<T>(&case, 4, Ctl::None);
+    o.fraction = fraction;
+    let tab = Table::<T>::build(&case.src(), case.xa, case.xb, &o).unwrap();
+    let jets = TableJets::new(&tab, vec![(0, 0), (1, 1), (2, 2)]);
+    let td = tab.direction();
+    let mut bad = vec![];
+    let mut floor_matters = 0;
+    for i in 0..tab.steps() {
+        let (s, e) = tab.bounds(i);
+        let before_end = if td > 0.0 { e.next_down() } else { e.next_up() };
+        let mut xs = vec![s, s + 0.25 * (e - s), s + 0.5 * (e - s), s + 0.75 * (e - s), before_end];
+        if i + 1 < tab.steps() {
+            xs.push(e);
+        }
+        for x0 in xs {
+            let at = tab.find(x0).unwrap();
+            for dir in [td, -td] {
+                let got = claimed(&tab, &jets, x0, dir);
+                let want = limit_formula(&tab, at, x0, dir);
+                if got.to_bits() != want.to_bits() {
+                    bad.push(format!("step {i} x0 {x0:e} dir {dir}: limit {got:e}, formula {want:e}"));
+                }
+                if dir == td {
+                    let (st, _) = tab.bounds(at);
+                    let w = tab.width(at);
+                    let a = (x0 - st).abs();
+                    if got.is_nan() || got <= 0.0 {
+                        bad.push(format!("step {i} x0 {x0:e}: limit {got:e} is not positive"));
+                    }
+                    if a + got - w > 4.0 * f64::EPSILON * e.abs().max(s.abs()) {
+                        bad.push(format!("step {i} x0 {x0:e}: reach {} past the width {w:e}", a + got));
+                    }
+                    if x0 == st && (got < w || (fraction < 1.0 && got != w)) {
+                        bad.push(format!("step {i}: limit at the start {got:e} is not the width {w:e}"));
+                    }
+                    if fraction < 1.0 && got.to_bits() != tab.headroom(x0).to_bits() {
+                        bad.push(format!(
+                            "step {i} x0 {x0:e}: limit {got:e}, headroom {:e}",
+                            tab.headroom(x0)
+                        ));
+                    }
+                    if (w - a) < (e - x0).abs() {
+                        floor_matters += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "L4 {} fraction {fraction}: {} steps, the floor is the limit at {floor_matters} samples",
+        T::NAME,
+        tab.steps()
+    );
+    (bad, floor_matters)
+}
+
+fn limit_pass<T: Lane>() {
+    for fraction in [0.3, 1.0] {
+        let (bad, floor) = limit_violations::<T>(fraction, &|_, j, x0, dir| JetSource::<T>::limit(j, x0, dir));
+        assert!(
+            bad.is_empty(),
+            "{} fraction {fraction}: {:#?}",
+            T::NAME,
+            &bad[..bad.len().min(6)]
+        );
+        // the floor decides only where the rounded end of a step lies past start + width: fraction 1 only
+        assert_eq!(
+            floor > 0,
+            fraction == 1.0,
+            "{} fraction {fraction}: floor at {floor} samples",
+            T::NAME
+        );
+    }
+}
+
+#[test]
+fn tablejets_limit_f64() {
+    limit_pass::<f64>();
+}
+
+#[test]
+fn tablejets_limit_dd() {
+    limit_pass::<DD>();
+}
+
+/// The wrong inputs of L4, each reported: a limit that ignores `dir` (the table's direction always), one that is the
+/// headroom without the floor (at fraction 1, where the floor decides), one scaled by 1.001
+#[test]
+fn tablejets_limit_wrong_inputs() {
+    fn go<T: Lane>() {
+        let cases: [(&str, f64, Box<Claim<T>>); 3] = [
+            (
+                "ignores dir",
+                0.3,
+                Box::new(|_, j, x0, _| JetSource::<T>::limit(j, x0, 1.0)),
+            ),
+            (
+                "no floor",
+                1.0,
+                Box::new(|t, _, x0, dir| {
+                    // the room in the width, without the floor at the far edge of the table step
+                    let i = t.find(x0).unwrap();
+                    let (s, _) = t.bounds(i);
+                    t.width(i) - (x0 - s) * dir
+                }),
+            ),
+            (
+                "scaled",
+                0.3,
+                Box::new(|_, j, x0, dir| 1.001 * JetSource::<T>::limit(j, x0, dir)),
+            ),
+        ];
+        for (name, fraction, f) in cases {
+            let (bad, _) = limit_violations::<T>(fraction, &*f);
+            println!(
+                "L4 wrong input '{name}' {} fraction {fraction}: {} violations",
+                T::NAME,
+                bad.len()
+            );
+            assert!(!bad.is_empty(), "the wrong input '{name}' passed L4 in {}", T::NAME);
+        }
+    }
+    go::<f64>();
+    go::<DD>();
 }
 
 // ---------------------------------------------------------------- the controls
@@ -1268,12 +1734,14 @@ fn controls_qd() {
 
 /// the controls through the plane (PH): `FractionOne` and `LooseTail` fail the log-volume bar in dd and qd and are
 /// silent in f64, where the bar (1e4 eps = 1e-12) is above their effect; `Wide` is not run (the plane's steps collapse
-/// on the table's garbage and the integration does not finish)
+/// on the table's garbage and the integration does not finish). `FractionOne` is run through the plane without its cap
+/// (`Via::NoLimit`): with the cap (`TableJets::limit`) the plane stays inside the width whatever the fraction, and the
+/// control is silent there (`ph_fraction_one_is_capped`). `LooseTail` is a wrong width, which the cap does not repair.
 #[cfg(feature = "mutate")]
 fn ph_controls<T: Lane>(fires: bool) {
-    for ctl in [Ctl::FractionOne, Ctl::LooseTail] {
-        let o = ph::<T>(ctl);
-        ph_report::<T>(&format!("{ctl:?}"), &o);
+    for (ctl, via) in [(Ctl::FractionOne, Via::NoLimit), (Ctl::LooseTail, Via::Jets)] {
+        let o = ph_run::<T>(ctl, 0.3, None, via);
+        ph_report::<T>(&format!("{ctl:?} {via:?}"), &o);
         assert_eq!(
             !ph_passes::<T>(&o),
             fires,
@@ -1284,6 +1752,29 @@ fn ph_controls<T: Lane>(fires: bool) {
             o.ln_bar
         );
     }
+}
+
+/// `FractionOne` (the table's steps are the whole width) through the capped plane: no step past the width and the bars pass
+/// in every lane, which is the cap's effect (the uncapped plane fails them in dd and qd: `ph_controls_dd`)
+#[cfg(feature = "mutate")]
+fn ph_fraction_one_is_capped<T: Lane>() {
+    let o = ph_run::<T>(Ctl::FractionOne, 0.3, None, Via::Jets);
+    ph_report::<T>("FractionOne Jets", &o);
+    assert_eq!(o.past, 0, "PH {} FractionOne: {} steps past w", T::NAME, o.past);
+    assert!(
+        ph_passes::<T>(&o),
+        "PH {} FractionOne with the cap: ln_vol {:e}",
+        T::NAME,
+        o.ln_err
+    );
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn ph_fraction_one_is_capped_all() {
+    ph_fraction_one_is_capped::<f64>();
+    ph_fraction_one_is_capped::<DD>();
+    ph_fraction_one_is_capped::<QD>();
 }
 
 #[cfg(feature = "mutate")]

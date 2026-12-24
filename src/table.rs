@@ -26,7 +26,10 @@
 //! the source's piece ([`SeriesSource::series`] returns it) and [`Opts::hmax`], and `cap = limit / fraction`. The
 //! fraction leaves the rest of the width for a consumer's own step from inside the table step: its reach is
 //! `|x0 - start| + h`, at most `fraction * w + h`. **A fraction that is right for one consumer is wrong for a looser
-//! one**: the consumer's longest step must stay within `(1 - fraction) w`, or the series it sums are past `tail`.
+//! one**: the consumer's longest step must stay within `(1 - fraction) w`, or the series it sums are past `tail`. The
+//! plane stepper does not depend on the fraction for this: [`TableJets`] is a [`JetSource`] with a
+//! [`limit`](JetSource::limit), which caps each plane step at the width. Another consumer of [`Table::shifted`] has to
+//! keep its own steps within [`Table::headroom`].
 //!
 //! The test measures the dropped tail by the last `last` terms, as the planner of [`crate::taylor`] does. It is blind to
 //! a series whose last `last` coefficients vanish by a symmetry of the function about the step start: `1 / (1 - x^3)`
@@ -55,7 +58,8 @@
 //!   a multidouble shares `f64`'s range, so the series of order `nb - 1` overflows at `d = f64::MAX^(-1/nb)` times the
 //!   function's scale (5.6e-11 at nb 30, 7.4e-6 at nb 60) and [`Error::NotFinite`] is returned there; in `f64`, where
 //!   the step stops moving `x` first, [`Error::Stall`]. A table cannot be built closer to a singularity than that.
-//! * **The consumer's reach**, above: the table does not know the consumer's step.
+//! * **The consumer's reach**, above: the table does not know the consumer's step. [`TableJets`] caps the plane's; any
+//!   other consumer must read [`Table::headroom`].
 //! * **`last`**, above: a symmetry of the function about a step start.
 //!
 //! # The lookup
@@ -623,5 +627,29 @@ impl<T: Real> JetSource<T> for TableJets<'_, T> {
             self.table.shifted(x0, e, kj, &mut en.c[..kj]);
             en.n = kj;
         }
+    }
+
+    /// The longest step from `x0` that stays inside the width of the table step holding `x0`: with `a = (x0 - start) dir`,
+    /// `width - a`, which along the table's direction is [`Table::headroom`] (`width - |x0 - start|`) and against it
+    /// `width + |x0 - start|`, the series converging out to the width on both sides of its centre. It is at least the
+    /// distance from `x0` to the end of that table step in `dir` (to its end along the table's direction, to its start
+    /// against it), which is positive: at a fraction of 1 the step ends at the width, and `width - a` for the last f64
+    /// before the end can be zero or below it by the rounding of the end. The limit therefore exceeds the width only by
+    /// that rounding of the end (at most 2 ulps). At the end of a table step `find` gives the next step, whose own width
+    /// is the limit. At fractions below 1 it is more than `(1 - fraction) width`.
+    ///
+    /// # Panics
+    /// `x0` outside the table.
+    fn limit(&self, x0: f64, dir: f64) -> f64 {
+        let t = self.table;
+        let i = t
+            .find(x0)
+            .unwrap_or_else(|| panic!("TableJets::limit: x0 = {x0} is outside the table"));
+        let (start, end) = t.bounds(i);
+        let along = (dir > 0.0) == (t.direction() > 0.0);
+        let sign = if dir > 0.0 { 1.0 } else { -1.0 };
+        let room = t.width(i) - (x0 - start) * sign;
+        let to_edge = ((if along { end } else { start }) - x0).abs();
+        room.max(to_edge)
     }
 }
