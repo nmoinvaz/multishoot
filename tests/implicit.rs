@@ -2408,30 +2408,38 @@ fn small_coeff_sign<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// p's coefficients from x^0 up, the walk's start and end, the interior points and the crossings expected
+type StepCase = (&'static [i64], f64, f64, usize, &'static [f64]);
+
 /// Pass (several sign changes of A0 in one step): on the branch z = 0 of N = z (z - p(x)), A0 = dN/dz = -p(x), and a
-/// walk with no coefficient to plan by takes one step over the whole interval. The crossings are the zeros of p, each
-/// located within bar of its exact value, all in step 1, in the order of the walk, and the walk ends with `Stop::End`:
+/// walk with no coefficient to plan by takes one step over the whole interval, reading A0 at 8 interior points. The
+/// crossings are the zeros of p, each located within bar of its exact value, all in step 1, in the order of the walk, and
+/// the walk ends with `Stop::End`:
 /// - p = x^2 - 1 from -2 to 2: -1 and 1 (A0 = -3 at both ends, so no sign differs between the step starts);
 /// - the same from 2 to -2: 1 and -1;
 /// - p = x^3 - x from -2 to 2: -1, 0 and 1 (A0 = 6 and -6 at the ends: the three zeros are all in one step);
 /// - p = x^2 + 1 from -2 to 2: none;
 /// - p = (x - 1)^2 from -1 to 2: none (a tangent zero with an interior point exactly on it, where A0 reads 0 and has no sign);
 /// - p = x^2 - 1 from -2 to 1: -1 (one change among the interior points, and A0 = 0 exactly at the end, so the end has no
-///   sign to compare).
+///   sign to compare);
+/// - p = x^2 - 1 from -2 to 2 with the default of no interior points: none.
 fn step_crossings<T: TestReal>(ctl: Ctl) -> Check {
-    let cases: [(&[i64], f64, f64, &[f64]); 6] = [
-        (&[-1, 0, 1], -2.0, 2.0, &[-1.0, 1.0]),
-        (&[-1, 0, 1], 2.0, -2.0, &[1.0, -1.0]),
-        (&[0, -1, 0, 1], -2.0, 2.0, &[-1.0, 0.0, 1.0]),
-        (&[1, 0, 1], -2.0, 2.0, &[]),
-        (&[1, -2, 1], -1.0, 2.0, &[]),
-        (&[-1, 0, 1], -2.0, 1.0, &[-1.0]),
+    let cases: [StepCase; 7] = [
+        (&[-1, 0, 1], -2.0, 2.0, 8, &[-1.0, 1.0]),
+        (&[-1, 0, 1], 2.0, -2.0, 8, &[1.0, -1.0]),
+        (&[0, -1, 0, 1], -2.0, 2.0, 8, &[-1.0, 0.0, 1.0]),
+        (&[1, 0, 1], -2.0, 2.0, 8, &[]),
+        (&[1, -2, 1], -1.0, 2.0, 8, &[]),
+        (&[-1, 0, 1], -2.0, 1.0, 8, &[-1.0]),
+        (&[-1, 0, 1], -2.0, 2.0, 0, &[]),
     ];
     let (mut pass, mut detail) = (true, String::new());
-    for (p, x0, x1, want) in cases {
+    for (p, x0, x1, samples, want) in cases {
         let neg: Vec<i64> = p.iter().map(|c| -c).collect();
         let eq = PolyEq::new(&[((0, 0, 2), &[1]), ((0, 0, 1), &neg)]);
-        let mut w = Walker::<T, _>::new(&eq, x0, [T::zero(); 3], opts::<T>(Branch::Project, 1e300));
+        let mut o = opts::<T>(Branch::Project, 1e300);
+        o.step_samples = samples;
+        let mut w = Walker::<T, _>::new(&eq, x0, [T::zero(); 3], o);
         #[cfg(feature = "mutate")]
         if let Ctl::Lib(c) = ctl {
             w.set_control(c);
@@ -2450,7 +2458,7 @@ fn step_crossings<T: TestReal>(ctl: Ctl) -> Check {
             && errs.iter().all(|&e| e <= bar::<T>());
         pass &= ok;
         detail += &format!(
-            " [{x0} to {x1}: {} crossings of {} at {:?}, {} steps, {}]",
+            " [{x0} to {x1}, {samples} points: {} crossings of {} at {:?}, {} steps, {}]",
             out.crossings.len(),
             want.len(),
             out.crossings.iter().map(|k| k.x.to_f64()).collect::<Vec<_>>(),
