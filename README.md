@@ -79,7 +79,7 @@ module knows nothing of the problem.
 |---|---|
 | `plane::Real` | the scalar: `f64`, `DD`, `QD` or `OD` (`Precision`'s scalars lack division, square root and logarithm, and `f64` is none) |
 | `plane::Complex` | a complex scalar of the plane, a pair of lane values: the orthonormalization takes the Hermitian product and R keeps a real positive diagonal, so the phase of the columns stays in Q and `ln_vol` stays real; real data on it give the real lane's bits |
-| `plane::JetSource`, `Jets`, `Entry` | J's nonzero pattern and its Taylor coefficients about any point, from the caller |
+| `plane::JetSource`, `Jets`, `Entry` | J's nonzero pattern and its Taylor coefficients about any point, from the caller; `JetSource::limit` (default infinity) is the longest step from a point that its jets serve, and `Plane::advance` takes no longer step |
 | `plane::Plane::new`, `advance` | the plane from a basis (its volume recorded), carried from xa to xb by steps of the planner's rule (`Plan`), orthonormalized after each (positive diagonal) |
 | `Plane::columns`, `ln_vol` | the orthonormal basis, and the log of the volume gained: `sum ln R_ii` of every step, so `(g_1 + ... + g_k) x` for the k fastest modes and `Re int tr J dx` for k = n |
 | `plane::orthonormalize` | Gram-Schmidt of the columns of a column-major matrix (Hermitian product on a complex scalar), twice per column, the diagonal of R positive |
@@ -105,8 +105,10 @@ The terms of the test are formed from a mantissa and a power of two and the step
 bits on every backend. Three limits are documented in the module: the test sees only the last `last` orders (a function with a
 symmetry of period p about a step start needs `last` > p; the default is 4), a table cannot approach a singularity closer than
 the distance at which its last coefficient leaves `f64`'s range (`NotFinite`; `Stall` where a step stops moving x first), and
-`fraction` has to leave room for the consumer's longest step: a plane stepper at tol 100 eps passes at the default 0.3, passes at 0.5
-and fails its volume check at 0.7 (double-double).
+a consumer of `Table::shifted` has to keep its steps within `Table::headroom` (without that, `fraction` has to leave room for its
+longest step: a plane stepper at tol 100 eps without a cap passes at the default 0.3 and fails its volume check at 0.7 in
+double-double). `TableJets` does it for the plane: `JetSource::limit` returns the room left in the width and `Plane::advance` cuts
+each step to it.
 
 ![The steps of a Taylor table following 0.097 of the distance to a pole of its stored functions, and its lookup within 1.6e-29 where the source's own series summed to its piece end diverge](docs/figures/table.svg)
 
