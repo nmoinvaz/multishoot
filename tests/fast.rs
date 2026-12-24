@@ -103,16 +103,25 @@ fn four_tangents_control_base_precision_differs() {
 /// (|J x - b| / (|J| |x| + |b|) in max norms, |x - x_dense| / |x|) for the staircase solve x of J x = b: J the dense
 /// f64 Jacobian of `Fu` at z, b the residual there, x_dense the dense f64 LU's solve
 fn staircase_errors<E: Equations<B>>(sh: &Shooting<E, B>, z: &[Vec<f64>]) -> (f64, f64) {
+    staircase_errors_by(sh, z, |_| BlockLanes::Lanes)
+}
+
+/// `staircase_errors` with the block lanes `lanes`, J the matrix of `jacobian_f64_by` with them
+fn staircase_errors_by<E: Equations<B>>(
+    sh: &Shooting<E, B>,
+    z: &[Vec<f64>],
+    lanes: impl Fn(usize) -> BlockLanes + Copy,
+) -> (f64, f64) {
     let p = parts(z);
     let b = sh.residual::<Double>(&p, true).unwrap();
     let solve = |s: Storage| {
-        let lu = sh.mixed_lu::<Fu>(&p, s, true).unwrap();
+        let lu = sh.mixed_lu_by::<Fu>(&p, s, true, lanes).unwrap();
         let mut x = b.clone();
         lu.solve(&mut x);
         x
     };
     let (xs, xd) = (solve(Storage::Staircase), solve(Storage::Dense));
-    let (c, ld) = sh.jacobian_f64::<Fu>(&p, true).unwrap();
+    let (c, ld) = sh.jacobian_f64_by::<Fu>(&p, true, lanes).unwrap();
     let l = sh.len();
     let jx: Vec<DD> = (0..l)
         .map(|i| (0..l).fold(DD::ZERO, |a, j| a + DD::from_f64(c[j * ld + i]) * xs[j]) - b[i])
@@ -1028,6 +1037,21 @@ mod controls {
         assert!(!rep.converged, "control did not fire");
     }
 
+    /// the same breakages with the segment block on `Dtn4` and on `Double`, on the problem with projected rows: each
+    /// must fail the bounds of `staircase_by_takes_each_blocks_lanes`
+    #[test]
+    fn broken_staircase_fails_the_lanes_by_block() {
+        for ctl in [Control::StaircasePivot, Control::StaircaseLink] {
+            for kind in [BlockLanes::Dtn4, BlockLanes::Double] {
+                let (mut sh, zs) = projected(false);
+                sh.set_control(ctl);
+                let (back, dx) = staircase_errors_by(&sh, &perturbed(&zs, 1e-2), on(kind, Some(SEG)));
+                println!("control, {ctl:?}, {kind:?}: backward error {back:.3e}, against the dense LU {dx:.3e}");
+                assert!(!(back < 1e-13 && dx < 1e-8), "control did not fire");
+            }
+        }
+    }
+
     /// a pivot off by 1e-6 slows the mixed Newton: it must not converge in the steps `mixed_newton_converges` allows
     #[test]
     fn staircase_pivot_slows_the_mixed_newton() {
@@ -1197,5 +1221,55 @@ fn mixed_lu_batches_match_individual_solves() {
                 }
             }
         }
+    }
+}
+
+/// the lanes `kind` on block b alone, or on every block, with `Lanes` elsewhere
+fn on(kind: BlockLanes, block: Option<usize>) -> impl Fn(usize) -> BlockLanes + Copy {
+    move |b| {
+        if block.is_none_or(|s| s == b) {
+            kind
+        } else {
+            BlockLanes::Lanes
+        }
+    }
+}
+
+/// The staircase storage with the lanes chosen by block. Pass, written before the first run: with every block on
+/// `Lanes` (`Fu`) its solve has the hash recorded of the staircase solve on the planted problem (`REFERENCE`), and on
+/// the problem with projected rows it solves, as `staircase_solves_the_f64_system` asks, the dense system of
+/// `jacobian_f64_by` with every block on `Lanes`, on `Dtn4`, and with the projected segment block on `Double`. The
+/// controls: with that block on `Dtn4` or on `Double` the solve must miss the recorded hash, so that the choice
+/// reaches the matrix.
+#[test]
+fn staircase_by_takes_each_blocks_lanes() {
+    let (sh, zs) = planted();
+    let z = perturbed(&zs, 1e-2);
+    let hash = |lanes: &dyn Fn(usize) -> BlockLanes| {
+        let mut x = sh.residual::<Double>(&parts(&z), true).unwrap();
+        sh.jacobian_staircase_by::<Fu>(&parts(&z), true, lanes)
+            .unwrap()
+            .solve(&mut x);
+        let mut f = Fnv::new();
+        x.iter().flat_map(|v| [v.hi, v.lo]).for_each(|v| f.f64(v));
+        f.0
+    };
+    assert_eq!(hash(&on(BlockLanes::Lanes, None)), REFERENCE[2]);
+    for kind in [BlockLanes::Dtn4, BlockLanes::Double] {
+        assert_ne!(
+            hash(&on(kind, Some(SEG))),
+            REFERENCE[2],
+            "control did not fire: {kind:?}"
+        );
+    }
+    let (sh, zs) = projected(false);
+    for (kind, block) in [
+        (BlockLanes::Lanes, None),
+        (BlockLanes::Dtn4, None),
+        (BlockLanes::Double, Some(SEG)),
+    ] {
+        let (back, dx) = staircase_errors_by(&sh, &perturbed(&zs, 1e-2), on(kind, block));
+        println!("staircase, {kind:?} on {block:?}: backward error {back:.3e}, against the dense LU {dx:.3e}");
+        assert!(back < 1e-13 && dx < 1e-8, "{back:e} {dx:e}");
     }
 }
