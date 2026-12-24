@@ -718,8 +718,9 @@ pub struct WalkOpts {
     pub drift_tol: f64,
     /// the interior points of a step at which A0 is read (in `f64`) for sign changes between step starts: with `m` points
     /// a pair of zeros of A0 in one step is seen where a point lies between them, that is where they are more than
-    /// `1 / (m + 1)` of the step apart. 0, the default, reads none: only a step whose start and end differ in sign has a
-    /// crossing, and a step over two zeros of A0 reports none
+    /// `1 / (m + 1)` of the step apart. A point whose reading is not finite in `f64` has no sign. A change that A0's series
+    /// in the step does not bracket is a crossing that is not located. 0, the default, reads none: only a step whose start
+    /// and end differ in sign has a crossing, and a step over two zeros of A0 reports none
     pub step_samples: usize,
 }
 
@@ -828,8 +829,8 @@ struct Prev<T> {
     /// the step in s
     hs: T,
     a0_sign: f64,
-    /// the interior points read for the sign of A0
-    samples: usize,
+    /// the signs of A0 at the interior points, 0 where a reading is zero or not finite
+    signs: Vec<f64>,
     /// the sign changes among the start's sign and the signs of the interior points that read finite and nonzero
     flips: usize,
     /// the last of those signs (the start's where none is)
@@ -1165,9 +1166,9 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         }
     }
 
-    /// The signs of A0 at the interior points of the step about to be taken: the number of changes among them and the
-    /// start's sign `cur_sign`, and the last sign
-    fn screen(&self, hs: f64) -> (usize, f64) {
+    /// The signs of A0 at the interior points of the step about to be taken, the number of changes among them and the
+    /// start's sign `cur_sign`, and the last nonzero sign
+    fn screen(&self, hs: f64) -> (Vec<f64>, usize, f64) {
         let m = self.opts.step_samples;
         #[cfg(feature = "mutate")]
         let off = self.control == ImplicitControl::NoStepCrossings;
@@ -1175,16 +1176,14 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         let off = false;
         let (mut flips, mut last) = (0, self.cur_sign);
         if off || !hs.is_finite() {
-            return (flips, last);
+            return (Vec::new(), flips, last);
         }
-        for i in 1..=m {
-            let sg = self.a0_sign_at(sample_at(hs, i, m));
-            if sg != 0.0 {
-                flips += usize::from(last != 0.0 && sg != last);
-                last = sg;
-            }
+        let signs: Vec<f64> = (1..=m).map(|i| self.a0_sign_at(sample_at(hs, i, m))).collect();
+        for &sg in signs.iter().filter(|&&sg| sg != 0.0) {
+            flips += usize::from(last != 0.0 && sg != last);
+            last = sg;
         }
-        (flips, last)
+        (signs, flips, last)
     }
 
     /// The crossings in the step before, given the sign `sg` of A0 at its end. One sign change between the start's sign,
@@ -1243,16 +1242,28 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         a
     }
 
-    /// Each sign change of A0's series in the step `p` between the start (sign `p.a0_sign`), the interior points and the
-    /// end (sign `sg`), points whose sign does not read as nonzero left out: one crossing per pair of neighbors of opposite
-    /// sign, in the order of the walk
+    /// Each sign change of A0 in the step `p` between the start (sign `p.a0_sign`), the interior points (the signs the
+    /// screen read) and the end (sign `sg`), points whose sign does not read as nonzero left out: one crossing per pair of
+    /// neighbors of opposite sign, in the order of the walk, located by A0's series in the step where it brackets the pair
     fn locate_each(&mut self, p: &Prev<T>, sg: f64) -> Vec<Crossing<T>> {
         let a = self.step_series(p);
         let hs = p.hs.to_f64();
+        let m = p.signs.len();
+        #[cfg(feature = "mutate")]
+        let series_signs = self.control == ImplicitControl::SeriesSigns;
+        #[cfg(not(feature = "mutate"))]
+        let series_signs = false;
         let mut pts = vec![(T::zero(), p.a0_sign)];
-        for i in 1..=p.samples {
-            let s = T::from_f64(sample_at(hs, i, p.samples));
-            pts.push((s, sign(horner_t(&a, s).to_f64())));
+        for (i, &screened) in (1..=m).zip(&p.signs) {
+            let s = T::from_f64(sample_at(hs, i, m));
+            pts.push((
+                s,
+                if series_signs {
+                    sign(horner_t(&a, s).to_f64())
+                } else {
+                    screened
+                },
+            ));
         }
         pts.push((p.hs, sg));
         pts.retain(|q| q.1 != 0.0);
@@ -1553,14 +1564,14 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         if ns.iter().any(|v| !v.to_f64().is_finite()) {
             return Err(Stop::NonFinite);
         }
-        let (flips, last) = self.screen(hd.to_f64());
+        let (signs, flips, last) = self.screen(hd.to_f64());
         self.prev = Some(Prev {
             x: self.x,
             y: self.y,
             l: self.l,
             hs: hd,
             a0_sign: self.cur_sign,
-            samples: self.opts.step_samples,
+            signs,
             flips,
             last,
         });

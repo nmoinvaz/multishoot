@@ -2408,6 +2408,44 @@ fn small_coeff_sign<T: TestReal>(ctl: Ctl) -> Check {
     }
 }
 
+/// Pass (a forced step longer than its series holds): N = (1 - 10 y^3 + 10 y^4) y'' at order 2 from (0, 1, 0) at 0, so
+/// y = x and A0 = 1 - 10 x^3 + 10 x^4, with zeros near 0.68 and 0.85. One forced step to 1 with 8 interior points reads A0
+/// as +, -, + at 6/9, 7/9 and 8/9, while A0's series of order 2 in the step is the constant 1. Each of the two changes is
+/// a crossing in step 1, not located, at the start of its bracket.
+fn forced_step_signs<T: TestReal>(ctl: Ctl) -> Check {
+    let eq = PolyEq::new(&[((0, 0, 1), &[1]), ((3, 0, 1), &[-10]), ((4, 0, 1), &[10])]);
+    let mut o = opts::<T>(Branch::Project, 1.0);
+    o.plan.kt = 2;
+    o.step_samples = 8;
+    let y0 = [T::zero(), T::one(), T::zero()];
+    let mut w = Walker::<T, _>::new(&eq, 0.0, y0, o);
+    #[cfg(feature = "mutate")]
+    if let Ctl::Lib(c) = ctl {
+        w.set_control(c);
+    }
+    let stepped = w.form().is_ok() && w.advance(1.0, 1.0).is_ok();
+    let out = w.run(1.0, &[]);
+    let xs: Vec<f64> = out.crossings.iter().map(|k| k.x.to_f64()).collect();
+    let at = [6.0 / 9.0, 7.0 / 9.0];
+    let pass = stepped
+        && out.stop == Stop::End
+        && out.crossings.len() == 2
+        && out.crossings.iter().all(|k| !k.located && k.step == 1)
+        && xs.iter().zip(at).all(|(x, e)| (x - e).abs() <= 1e-12);
+    Check {
+        pass,
+        detail: format!(
+            "{} {:?}: stop {:?}, {} crossings of 2 at {:?}, located {:?}",
+            T::NAME,
+            ctl,
+            out.stop,
+            out.crossings.len(),
+            xs,
+            out.crossings.iter().map(|k| k.located).collect::<Vec<_>>()
+        ),
+    }
+}
+
 /// p's coefficients from x^0 up, the walk's start and end, the interior points and the crossings expected
 type StepCase = (&'static [i64], f64, f64, usize, &'static [f64]);
 
@@ -2502,6 +2540,7 @@ fn edges_lane<T: TestReal>() {
     tally(&mut bad, zero_sweep::<T>(Ctl::None), false);
     tally(&mut bad, bracket_sign::<T>(Ctl::None), false);
     tally(&mut bad, small_coeff_sign::<T>(Ctl::None), false);
+    tally(&mut bad, forced_step_signs::<T>(Ctl::None), false);
     tally(&mut bad, step_crossings::<T>(Ctl::None), false);
     finish(bad);
 }
@@ -2783,6 +2822,7 @@ mod controls {
             | ImplicitControl::LostScale
             | ImplicitControl::RawSign
             | ImplicitControl::ScaleToLargest
+            | ImplicitControl::SeriesSigns
             | ImplicitControl::NoStepCrossings
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
@@ -2889,6 +2929,11 @@ mod controls {
                 ImplicitControl::ScaleToLargest,
                 "small_coeff_sign",
                 small_coeff_sign::<T>,
+            ),
+            (
+                ImplicitControl::SeriesSigns,
+                "forced_step_signs",
+                forced_step_signs::<T>,
             ),
             (ImplicitControl::NoStepCrossings, "step_crossings", step_crossings::<T>),
             (ImplicitControl::OpenBracket, "located_far", located_far::<T>),
