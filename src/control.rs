@@ -115,8 +115,8 @@ pub enum PlaneControl {
 }
 
 /// A deliberate error of the Taylor table ([`crate::table`]): `Wide`, `FractionOne`, `LooseTail`, `IgnoreValidTo`,
-/// `Unscaled`, `NoExponent`, `CapUnscaled`, `NoLadder` and `NoCapShift` act when the table is built (`Opts::control`),
-/// `NoShift`, `ShiftF64`, `ShiftNoExponent` and `ShiftNoRescale` in its lookup (`Table::set_control`)
+/// `Unscaled`, `NoExponent`, `CapUnscaled`, `NoLadder`, `NoCapShift` and `NoStepScale` act when the table is built
+/// (`Opts::control`), `NoShift`, `ShiftF64`, `ShiftNoExponent` and `ShiftNoRescale` in its lookup (`Table::set_control`)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableControl {
     /// none
@@ -150,6 +150,9 @@ pub enum TableControl {
     /// the cap of the width search on a scaled step clamped to `f64::MAX` in the scaled variable, where it is beyond
     /// it: a step comes out shorter than the cap the rule leaves it
     NoCapShift,
+    /// the step taken as `fraction` times the physical width, where that width is beyond `f64`'s range: the product is
+    /// infinite and the step is the whole limit
+    NoStepScale,
     /// the lookup's shift formed in the stored scale only: a coefficient whose shift has a product beyond `f64`'s range
     /// while its value is in range comes out infinite
     ShiftNoRescale,

@@ -65,9 +65,10 @@
 //! The rule is exactly invariant under the scaling (it reads mantissas and powers of two), so the step is the one the
 //! unscaled series would have given: the search runs on the scaled coefficients with the cap `limit / fraction 2^q`, and
 //! the width is its result times `2^q`. Where that cap is itself beyond 2^1000 (a `fraction` near 2^-1074, or a deep
-//! `q`), the variable is raised by the power of two that brings it back, with the same exact covariance. The step
-//! stores `q` ([`Table::scale`]) and the scaled coefficients ([`Table::series`]). [`Table::shifted_scaled`] shifts them
-//! in the scaled variable; [`Table::shifted`] would have to unscale them, and panics where that overflows.
+//! `q`), the variable is raised by the power of two that brings it back, with the same exact covariance. A width beyond
+//! `f64`'s range is stored as infinite, and the step is still `fraction` times it, formed with the powers of two last.
+//! The step stores `q` ([`Table::scale`]) and the scaled coefficients ([`Table::series`]). [`Table::shifted_scaled`]
+//! shifts them in the scaled variable; [`Table::shifted`] would have to unscale them, and panics where that overflows.
 //!
 //! The step points and widths are the plain table's bit for bit. A stored part whose scaled value is below `f64`'s normal
 //! range is not: the subnormal spacing rounds it, and the lane's renormalization can carry that into the part above, so
@@ -571,9 +572,20 @@ impl<T: Real> Table<T> {
                 cap_s = scale2(limit, -(i64::from(cap_q) + up)) / fraction;
                 qw += up;
             }
-            let w = scale2(width_of(&terms, cap_s, opts, tail), qw);
+            let w_s = width_of(&terms, cap_s, opts, tail);
+            let w = scale2(w_s, qw);
             #[allow(unused_mut)]
-            let mut h = (fraction * w).min(limit);
+            let mut split = !w.is_finite();
+            #[cfg(feature = "mutate")]
+            if opts.control == TableControl::NoStepScale {
+                split = false;
+            }
+            let mut h = if split {
+                let (m, e) = frexp2(fraction);
+                scale2(w_s * (m / 2.0), i64::from(e) + 1 + qw).min(limit)
+            } else {
+                (fraction * w).min(limit)
+            };
             #[cfg(feature = "mutate")]
             if opts.control == TableControl::Wide {
                 h = limit;
@@ -625,7 +637,8 @@ impl<T: Real> Table<T> {
     /// The width found at the start of step `i`: the end of the search, a distance at which every stored series passes
     /// the tail test and, unless it is the search cap `limit / fraction`, twice which fails. Where the passing set is an
     /// interval (the cases the module's derivation covers) every shorter distance passes too; where it is not (a series
-    /// dominated by its last terms) only this point is certain, and the width is a point, not an interval.
+    /// dominated by its last terms) only this point is certain, and the width is a point, not an interval. A scaled
+    /// step's width beyond `f64`'s range is infinite.
     pub fn width(&self, i: usize) -> f64 {
         self.width[i]
     }
