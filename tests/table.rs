@@ -24,6 +24,8 @@
 //! * **C5, the errors.** `1/(x-5)` on [0, 10] gives `Err(Stall)` at an x within 1e-9 of 5 and below it (**met in f64 only**:
 //!   in dd and qd the coefficient of order nb - 1 overflows first and `NotFinite` is returned, recorded in its own test);
 //!   with the pole moved to 15 the table is built; a NaN coefficient (function 2, order 7) gives `NotFinite { f: 2, k: 7 }`.
+//!   A source that gives the scaled series (`SeriesSource::series_scaled`) meets it in dd and qd too: the tests T1 to T7
+//!   at the end of the file, their criteria written before the first run in negative-mass-raw `I265-dh170/stage2/criteria.md`.
 //!
 //! The planted cases: PA `1/x^2, 1/x, 1/(30-x)` on [1e-3, 25] with source pieces of length 6; PB `1/(30-x) + 3 (x-5)_+^2`
 //! on [0, 20] (`valid_to` 5, a piece boundary the series cannot cross); PC `1/((x-12)^2 + 0.04)` on [10, 14] (a conjugate
@@ -43,6 +45,8 @@ use multishoot::multidouble::qd::QD;
 use multishoot::plane::{JetSource, Jets, Plane, Real};
 use multishoot::table::{shift, Error, Opts, SeriesSource, Table, TableJets};
 use multishoot::taylor::Plan;
+use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[cfg(feature = "mutate")]
 use multishoot::control::TableControl;
@@ -2025,4 +2029,713 @@ fn width_is_a_point_where_the_test_passes() {
     let c = [vec![1.0, 0.0, 10.0, 1.0]];
     assert_eq!(width_log(&c, 10.0, 0.6, 2), 10.0);
     assert!(width_log(&c, 2.0, 0.6, 2) < 2.0, "the test fails at 2");
+}
+
+// ---------------------------------------------------------------- scaled coefficients
+//
+// A source that gives its series in a scaled variable (`SeriesSource::series_scaled`) lets the table go on where the
+// plain coefficients leave f64's range. The criteria below were written before the first run of the code (negative-mass-raw
+// `I265-dh170/stage2/criteria.md`, which also holds the independent 90-digit prototype's step counts and Stall points).
+// `1/(x-5)` is PG as above, `Stall x` the point where its step stops moving x: 4.99999999999999111821580299874767661094665527343750
+// in f64 and 4.99999999999998667732370449812151491641998291015625 in dd and qd.
+
+/// 2^q as an f64, q in -1022..=1023
+fn p2(q: i32) -> f64 {
+    assert!((-1022..=1023).contains(&q), "2^{q} is not a normal f64");
+    f64::from_bits(((q + 1023) as u64) << 52)
+}
+
+/// `x` times 2^e by exact powers in steps that stay in range
+fn times_pow2<T: Lane>(mut x: T, mut e: i64) -> T {
+    while e > 1000 {
+        x = x * T::from_f64(p2(1000));
+        e -= 1000;
+    }
+    while e < -1000 {
+        x = x * T::from_f64(p2(-1000));
+        e += 1000;
+    }
+    x * T::from_f64(p2(e as i32))
+}
+
+/// `x` in the lane `W`, which holds it exactly where it has at least as many parts
+fn widen<T: Lane, W: Lane>(x: T) -> W {
+    x.parts().iter().rev().fold(W::zero(), |a, &p| a + W::from_f64(p))
+}
+
+/// `1/(x - p)`, its series about x0 with the coefficient k scaled by `l^k`: `(c_k l) / d` from `c_(k-1)`, which is bit
+/// for bit the plain coefficient times `l^k` where nothing under- or overflows
+fn pole_series<T: Lane>(x0: f64, p: f64, l: f64, nb: usize, out: &mut [T]) {
+    let d = T::from_f64(x0) - T::from_f64(p);
+    let l = T::from_f64(l);
+    out[0] = d.recip();
+    for k in 0..nb - 1 {
+        out[k + 1] = -(out[k] * l) / d;
+    }
+}
+
+/// `1/(x - p)` as a source, with the scaled series where `opt_in`
+struct Pole {
+    p: f64,
+    opt_in: bool,
+}
+
+impl<T: Lane> SeriesSource<T> for Pole {
+    fn functions(&self) -> usize {
+        1
+    }
+    fn series(&self, x0: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
+        pole_series(x0, self.p, 1.0, nb, out);
+        dir * f64::INFINITY
+    }
+    fn series_scaled(&self, x0: f64, dir: f64, nb: usize, q: i32, out: &mut [T]) -> Option<f64> {
+        self.opt_in.then(|| {
+            pole_series(x0, self.p, p2(q), nb, out);
+            dir * f64::INFINITY
+        })
+    }
+}
+
+/// A source seen from outside: the calls to `series`, and the (x0, q) of each call to `series_scaled`
+struct Spy<S> {
+    inner: S,
+    plain: Cell<usize>,
+    scaled: RefCell<Vec<(f64, i32)>>,
+}
+
+impl<S> Spy<S> {
+    fn new(inner: S) -> Self {
+        Spy {
+            inner,
+            plain: Cell::new(0),
+            scaled: RefCell::new(vec![]),
+        }
+    }
+}
+
+impl<T: Lane, S: SeriesSource<T>> SeriesSource<T> for Spy<S> {
+    fn functions(&self) -> usize {
+        self.inner.functions()
+    }
+    fn series(&self, x0: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
+        self.plain.set(self.plain.get() + 1);
+        self.inner.series(x0, dir, nb, out)
+    }
+    fn series_scaled(&self, x0: f64, dir: f64, nb: usize, q: i32, out: &mut [T]) -> Option<f64> {
+        self.scaled.borrow_mut().push((x0, q));
+        self.inner.series_scaled(x0, dir, nb, q, out)
+    }
+}
+
+/// PG's source with its scaled series, and the table built from `xa` to `xb`
+fn pg_from<T: Lane>(xa: f64, xb: f64, o: &Opts) -> (Result<Table<T>, Error>, Spy<Pole>) {
+    let spy = Spy::new(Pole { p: 5.0, opt_in: true });
+    (Table::<T>::build(&spy, xa, xb, o), spy)
+}
+
+fn outcome<T: Lane>(r: &Result<Table<T>, Error>) -> String {
+    match r {
+        Ok(t) => format!("Ok, {} steps", t.steps()),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+fn stall_x<T: Lane>() -> f64 {
+    let s = if T::NAME == "f64" {
+        "4.99999999999999111821580299874767661094665527343750"
+    } else {
+        "4.99999999999998667732370449812151491641998291015625"
+    };
+    s.parse().unwrap()
+}
+
+/// the table of `Opts::new` of the lane
+fn lane_opts<T: Lane>() -> Opts {
+    Opts::new(T::NB, T::TAIL)
+}
+
+/// Whether the march of PG from `xa` ends in `Err(Stall)` at `Stall x` after `calls` calls to `series`; prints the bits
+/// that must not depend on the backend
+fn stall_check<T: Lane>(label: &str, xa: f64, calls: usize, o: &Opts) -> Result<Spy<Pole>, String> {
+    let (r, spy) = pg_from::<T>(xa, 10.0, o);
+    println!(
+        "{label} {}: {}, series calls {}, scaled calls {}",
+        T::NAME,
+        outcome(&r),
+        spy.plain.get(),
+        spy.scaled.borrow().len()
+    );
+    let Err(Error::Stall { x }) = r else {
+        return Err(format!("{}", outcome(&r)));
+    };
+    println!("{label} {}: Stall x bits {:016x}", T::NAME, x.to_bits());
+    if !(x < 5.0 && 5.0 - x < 1e-9) {
+        return Err(format!("stalled at {x:.17}, not within 1e-9 below 5"));
+    }
+    if x.to_bits() != stall_x::<T>().to_bits() {
+        return Err(format!("stalled at {x:.50}, not at {:.50}", stall_x::<T>()));
+    }
+    if spy.plain.get() != calls {
+        return Err(format!("{} calls to series, expected {calls}", spy.plain.get()));
+    }
+    Ok(spy)
+}
+
+/// **T1, C5 as worded.** PG on [0, 10] in f64, dd and qd passes iff `Err(Stall { x })` with `0 < 5 - x < 1e-9`, x equal
+/// to `Stall x` bit for bit, and 708 (f64), 999 (dd) and 1051 (qd) calls to `series` (the prototype's 707, 998 and 1050
+/// steps and the call that stalls). In f64 the plain series never leaves the range, so `series_scaled` is not called.
+fn t1_check<T: Lane>(o: &Opts) -> Result<(), String> {
+    let calls = match T::NAME {
+        "f64" => 708,
+        "dd" => 999,
+        _ => 1051,
+    };
+    let spy = stall_check::<T>("T1", 0.0, calls, o)?;
+    if T::NAME == "f64" && !spy.scaled.borrow().is_empty() {
+        return Err("f64 called series_scaled".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn t1_c5_f64() {
+    t1_check::<f64>(&lane_opts::<f64>()).unwrap();
+}
+
+#[test]
+fn t1_c5_dd() {
+    t1_check::<DD>(&lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t1_c5_qd() {
+    t1_check::<QD>(&lane_opts::<QD>()).unwrap();
+}
+
+/// the largest relative error of the scaled jets `got` about x0 at rung `q` against `(-2^q / d)^k / d`, `d = x0 - 5`,
+/// formed in the lane `W` (infinity where a coefficient is not finite); not a pass criterion, since a shifted truncated
+/// series is not accurate coefficient by coefficient at the high orders, on a plain step either
+fn coefficient_error<T: Lane, W: Lane>(got: &[T], x0: f64, q: i32) -> f64 {
+    let d = W::from_f64(x0) - W::from_f64(5.0);
+    let r = -(W::from_f64(p2(q)) / d);
+    let mut p = W::one();
+    let mut worst = 0.0f64;
+    for g in got {
+        if !g.to_f64().is_finite() {
+            return f64::INFINITY;
+        }
+        let want = p / d;
+        worst = worst.max(((widen::<T, W>(*g) - want) / want).to_f64().abs());
+        p = p * r;
+    }
+    worst
+}
+
+/// C1 for jets `got` in the scaled variable `t = h 2^-q` about x0 (q 0 on a plain step): the largest over h = u 0.7 w
+/// (u in 0, 1/4, 1/2, 3/4, 1) of `|sum_k got_k t^k - 1/(x0 + h - 5)| / sum_k |got_k| t^k`, infinity where a coefficient
+/// is not finite
+fn scaled_c1<T: Lane>(got: &[T], x0: f64, q: i32, w: f64) -> f64 {
+    if got.iter().any(|c| !c.to_f64().is_finite()) {
+        return f64::INFINITY;
+    }
+    let mut worst = 0.0f64;
+    for u in T_SAMPLES {
+        let h = u * 0.7 * w;
+        let t = times_pow2(T::from_f64(h), -i64::from(q));
+        let p = got.iter().rev().fold(T::zero(), |p, &c| p * t + c);
+        let (mut sc, mut tk) = (0.0, 1.0);
+        for c in got {
+            sc += c.to_f64().abs() * tk;
+            tk *= t.to_f64();
+        }
+        let r = (T::from_f64(x0) + T::from_f64(h) - T::from_f64(5.0)).recip();
+        worst = worst.max((p - r).to_f64().abs() / sc);
+    }
+    worst
+}
+
+/// **T2a, the lookup on a scaled step.** PG from 0 to 5 - 2e-14 in dd and qd; `shifted_scaled` at x0 = 5 - 1e-12 and
+/// 5 - 3e-14 with kj = nb passes iff every coefficient is finite, `scaled_c1` (C1 in the scaled variable) is at most
+/// `bar` = 10 tail, its `q` is the `Table::scale` of the step that holds x0 and is not 0, and `shifted` on that step
+/// panics.
+fn t2a_check<T: Lane, W: Lane>(o: &Opts) -> Result<(), String> {
+    let (r, _) = pg_from::<T>(0.0, 5.0 - 2e-14, o);
+    let tab = r.map_err(|e| format!("build: {e}"))?;
+    for x0 in [5.0 - 1e-12, 5.0 - 3e-14] {
+        let i = tab.find(x0).ok_or(format!("{x0} is outside the table"))?;
+        let mut out = vec![T::zero(); T::NB];
+        let q = tab.shifted_scaled(x0, 0, T::NB, &mut out);
+        let e = scaled_c1(&out, x0, q, tab.width(i));
+        println!(
+            "T2a {}: x0 = 5 - {:.3e}, step {i}, q {q}, C1 {e:.3e}, coefficient error {:.3e}",
+            T::NAME,
+            5.0 - x0,
+            coefficient_error::<T, W>(&out, x0, q)
+        );
+        if q != tab.scale(i) || q == 0 {
+            return Err(format!("q = {q}, the step's scale {}", tab.scale(i)));
+        }
+        if !(e <= bar::<T>()) {
+            return Err(format!("x0 = {x0}: C1 {e:e} above {:e}", bar::<T>()));
+        }
+        let mut plain = vec![T::zero(); T::NB];
+        if catch_unwind(AssertUnwindSafe(|| tab.shifted(x0, 0, T::NB, &mut plain))).is_ok() {
+            return Err(format!("x0 = {x0}: shifted returned on a scaled step"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn t2a_scaled_lookup_dd() {
+    t2a_check::<DD, QD>(&lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t2a_scaled_lookup_qd() {
+    t2a_check::<QD, OD>(&lane_opts::<QD>()).unwrap();
+}
+
+/// **T2b, at the rung the ladder accepts.** The pole behind the start: PG from `xa` to 10, where the plain series
+/// overflows and the ladder descends from the exponent of `limit` (2). The closed form of the first step's order nb - 1
+/// puts the accepted rung at -14 in qd from `xa = 5 + 5.2269e-10` (that coefficient 0.003 decades below f64::MAX) and at
+/// -15 in dd from `xa = 5 + 24 ulp` (29 decades below). Passes iff `Table::scale(0)` is that rung and, at each distinct
+/// x0 of start + t len of step 0 (t = 0, 1/4, 1/2, 3/4, and the last f64 before its end; dd's step is one ulp long and
+/// has the start alone), `shifted_scaled` gives finite coefficients with `scaled_c1` at most `bar` = 10 tail. A miss is
+/// reported, not repaired: no margin rung is added and no bar loosened.
+fn t2b_check<T: Lane, W: Lane>(xa: f64, rung: i32, o: &Opts) -> Result<(), String> {
+    let (r, spy) = pg_from::<T>(xa, 10.0, o);
+    let tab = r.map_err(|e| format!("build: {e}"))?;
+    let q = tab.scale(0);
+    println!(
+        "T2b {}: xa = 5 + {:.4e}, rungs tried {:?}, accepted {q}, step 0 is {:.3e} long",
+        T::NAME,
+        xa - 5.0,
+        spy.scaled.borrow().iter().filter(|r| r.0 == xa).map(|r| r.1).collect::<Vec<_>>(),
+        tab.bounds(0).1 - tab.bounds(0).0
+    );
+    if q != rung {
+        return Err(format!("accepted rung {q}, predicted {rung}"));
+    }
+    let (s, e) = tab.bounds(0);
+    let mut xs = vec![s, s + 0.25 * (e - s), s + 0.5 * (e - s), s + 0.75 * (e - s), e.next_down()];
+    xs.retain(|&x| tab.find(x) == Some(0));
+    xs.dedup_by_key(|x| x.to_bits());
+    println!("T2b {}: {} distinct points in step 0", T::NAME, xs.len());
+    for x0 in xs {
+        let mut out = vec![T::zero(); T::NB];
+        let got = tab.shifted_scaled(x0, 0, T::NB, &mut out);
+        let err = scaled_c1(&out, x0, got, tab.width(0));
+        println!(
+            "T2b {}: x0 = start + {:.3e}, C1 {err:.3e}, coefficient error {:.3e}",
+            T::NAME,
+            x0 - s,
+            coefficient_error::<T, W>(&out, x0, got)
+        );
+        if got != q || !(err <= bar::<T>()) {
+            return Err(format!("x0 = {x0}: q {got}, C1 {err:e} above {:e}", bar::<T>()));
+        }
+    }
+    Ok(())
+}
+
+fn t2b_dd_start() -> f64 {
+    f64::from_bits(5.0f64.to_bits() + 24)
+}
+
+fn t2b_qd_start() -> f64 {
+    f64::from_bits(0x401400000008fb0a)
+}
+
+#[test]
+fn t2b_accepted_rung_dd() {
+    t2b_check::<DD, QD>(t2b_dd_start(), -15, &lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t2b_accepted_rung_qd() {
+    t2b_check::<QD, OD>(t2b_qd_start(), -14, &lane_opts::<QD>()).unwrap();
+}
+
+/// **T3a, covariance of the rule.** A pole at 15 2^e on [0, 10 2^e] in dd with the plain source: step points and widths
+/// equal those of e = 0 times 2^e bit for bit, stored coefficient k equal to the e = 0 one times `2^(-e (k + 1))`. The
+/// comparison against the table of e + 1 must fail.
+fn t3a_compare(tab: &Table<DD>, base: &Table<DD>, e: i32) -> Result<(), String> {
+    if tab.steps() != base.steps() {
+        return Err(format!("{} steps, expected {}", tab.steps(), base.steps()));
+    }
+    let s = p2(e);
+    for i in 0..base.steps() {
+        let (bs, be) = base.bounds(i);
+        let (ts, te) = tab.bounds(i);
+        if ts.to_bits() != (bs * s).to_bits() || te.to_bits() != (be * s).to_bits() {
+            return Err(format!("step {i}: [{ts}, {te}] against [{}, {}]", bs * s, be * s));
+        }
+        if tab.width(i).to_bits() != (base.width(i) * s).to_bits() {
+            return Err(format!("step {i}: width {} against {}", tab.width(i), base.width(i) * s));
+        }
+        for (k, (a, b)) in tab.series(i, 0).iter().zip(base.series(i, 0)).enumerate() {
+            for (pa, pb) in a.parts().iter().zip(b.parts()) {
+                let want = times_pow2::<f64>(pb, -i64::from(e) * (k as i64 + 1));
+                if pa.to_bits() != want.to_bits() {
+                    return Err(format!("step {i}, c_{k}: {pa:e} against {want:e}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn t3a_the_rule_is_covariant() {
+    let at = |e: i32| {
+        let src = Pole {
+            p: 15.0 * p2(e),
+            opt_in: false,
+        };
+        Table::<DD>::build(&src, 0.0, 10.0 * p2(e), &lane_opts::<DD>()).expect("a pole at 15 2^e is off the path")
+    };
+    let base = at(0);
+    println!("T3a: {} steps at e = 0", base.steps());
+    for e in [-12, -9, 9, 12] {
+        let tab = at(e);
+        t3a_compare(&tab, &base, e).unwrap_or_else(|m| panic!("e = {e}: {m}"));
+        assert!(t3a_compare(&tab, &base, e + 1).is_err(), "e = {e}: the table of e + 1 matches");
+    }
+}
+
+/// a source whose plain series is not finite and whose scaled series is the case's plain series times `2^(q k)`
+struct Always<S>(S);
+
+impl<T: Lane, S: SeriesSource<T>> SeriesSource<T> for Always<S> {
+    fn functions(&self) -> usize {
+        self.0.functions()
+    }
+    fn series(&self, x0: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
+        let valid = self.0.series(x0, dir, nb, out);
+        out[0] = T::from_f64(f64::INFINITY);
+        valid
+    }
+    fn series_scaled(&self, x0: f64, dir: f64, nb: usize, q: i32, out: &mut [T]) -> Option<f64> {
+        let valid = self.0.series(x0, dir, nb, out);
+        for (j, c) in out.iter_mut().enumerate() {
+            *c = times_pow2(*c, i64::from(q) * (j % nb) as i64);
+        }
+        Some(valid)
+    }
+}
+
+/// a source that has the scaled form and must never be asked for it
+struct Quiet<S>(S);
+
+impl<T: Lane, S: SeriesSource<T>> SeriesSource<T> for Quiet<S> {
+    fn functions(&self) -> usize {
+        self.0.functions()
+    }
+    fn series(&self, x0: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
+        self.0.series(x0, dir, nb, out)
+    }
+    fn series_scaled(&self, _: f64, _: f64, _: usize, _: i32, _: &mut [T]) -> Option<f64> {
+        panic!("series_scaled called where the plain series is finite")
+    }
+}
+
+/// the planted cases of the lane
+fn cells<T: Lane>() -> Vec<Case> {
+    cases().into_iter().filter(|c| c.lanes.contains(&T::NAME)).collect()
+}
+
+fn recorded<T: Lane>(case: &Case) -> u64 {
+    DIGESTS.iter().find(|r| r.0 == case.name && r.1 == T::NAME).unwrap().2
+}
+
+/// **T3b, covariance through the new code.** The always-scaled wrapper on a planted case, built with `o`: step points and
+/// widths equal the plain table's bit for bit, and every stored part equal to the plain part times `2^(q k)` with `q` the
+/// step's `Table::scale`, bit for bit where every part's product is a normal f64 or zero and, where one is not (the lane's
+/// renormalization then carries a rounding), equal in value to within 2^-1070. Returns the number of steps with `q` not
+/// 0.
+fn t3b_check<T: Lane>(case: &Case, o: &Opts) -> Result<usize, String> {
+    let plain = build::<T>(case, 4, Ctl::None);
+    let tab = Table::<T>::build(&Always(case.src()), case.xa, case.xb, o).map_err(|e| format!("build: {e}"))?;
+    if tab.steps() != plain.steps() {
+        return Err(format!("{} steps, expected {}", tab.steps(), plain.steps()));
+    }
+    let (mut scaled, mut underflow) = (0, 0);
+    for i in 0..plain.steps() {
+        let (ps, pe) = plain.bounds(i);
+        let (ts, te) = tab.bounds(i);
+        if ts.to_bits() != ps.to_bits() || te.to_bits() != pe.to_bits() {
+            return Err(format!("step {i}: [{ts}, {te}] against [{ps}, {pe}]"));
+        }
+        if tab.width(i).to_bits() != plain.width(i).to_bits() {
+            return Err(format!("step {i}: width {} against {}", tab.width(i), plain.width(i)));
+        }
+        let q = tab.scale(i);
+        scaled += usize::from(q != 0);
+        for f in 0..plain.functions() {
+            for (k, (a, b)) in tab.series(i, f).iter().zip(plain.series(i, f)).enumerate() {
+                let want: Vec<f64> = b.parts().iter().map(|&x| times_pow2::<f64>(x, i64::from(q) * k as i64)).collect();
+                if b.parts().iter().zip(&want).any(|(&x, w)| x != 0.0 && w.abs() < f64::MIN_POSITIVE) {
+                    let diff: f64 = a.parts().iter().zip(&want).map(|(x, w)| x - w).sum();
+                    if diff.abs() > 16.0 * f64::from_bits(1) {
+                        return Err(format!("step {i}, function {f}, c_{k}: {:?} against {want:?}", a.parts()));
+                    }
+                    underflow += 1;
+                } else if a.parts().iter().zip(&want).any(|(x, w)| x.to_bits() != w.to_bits()) {
+                    let (pa, pb) = (a.parts(), b.parts());
+                    return Err(format!("step {i}, function {f}, c_{k}: {pa:?} is not {pb:?} 2^({q} {k})"));
+                }
+            }
+        }
+    }
+    println!("T3b {} {}: {underflow} coefficients with a part below f64's normal range", case.name, T::NAME);
+    Ok(scaled)
+}
+
+fn t3b<T: Lane>() {
+    for case in cells::<T>() {
+        let o = opts_for::<T>(&case, 4, Ctl::None);
+        let n = t3b_check::<T>(&case, &o).unwrap_or_else(|m| panic!("{} {}: {m}", case.name, T::NAME));
+        println!("T3b {} {}: {n} steps scaled", case.name, T::NAME);
+    }
+}
+
+#[test]
+fn t3b_always_scaled_f64() {
+    t3b::<f64>();
+}
+
+#[test]
+fn t3b_always_scaled_dd() {
+    t3b::<DD>();
+}
+
+#[test]
+fn t3b_always_scaled_qd() {
+    t3b::<QD>();
+}
+
+/// **T4, opting in changes nothing where the plain series is finite.** Each planted case behind a source whose
+/// `series_scaled` panics gives the recorded digest bit for bit, and `Table::scale` is 0 for every step. The input broken
+/// once: the always-scaled wrapper changes the digest in every cell.
+fn t4<T: Lane>() {
+    for case in cells::<T>() {
+        let o = opts_for::<T>(&case, 4, Ctl::None);
+        let tab = Table::<T>::build(&Quiet(case.src()), case.xa, case.xb, &o).unwrap();
+        assert_eq!(digest(&tab), recorded::<T>(&case), "{} {}", case.name, T::NAME);
+        assert!((0..tab.steps()).all(|i| tab.scale(i) == 0), "{} {}: a scaled step", case.name, T::NAME);
+        let tab = Table::<T>::build(&Always(case.src()), case.xa, case.xb, &o).unwrap();
+        println!("T4 {} {}: always-scaled digest {:016x}", case.name, T::NAME, digest(&tab));
+        assert_ne!(digest(&tab), recorded::<T>(&case), "{} {}: the broken input leaves the digest", case.name, T::NAME);
+    }
+}
+
+#[test]
+fn t4_opt_in_is_quiet_f64() {
+    t4::<f64>();
+}
+
+#[test]
+fn t4_opt_in_is_quiet_dd() {
+    t4::<DD>();
+}
+
+#[test]
+fn t4_opt_in_is_quiet_qd() {
+    t4::<QD>();
+}
+
+/// **T5, the first step starts past the overflow distance.** PG from 5 - 1e-12 (dd) and 5 - 1e-9 (qd), both inside the
+/// distance at which the plain series overflows (5.3e-11, 7.3e-6): passes iff `Err(Stall { x })` at `Stall x` after 126
+/// (dd) and 349 (qd) calls to `series`, the prototype's 125 and 348 steps and the call that stalls.
+fn t5_check<T: Lane>(o: &Opts) -> Result<(), String> {
+    let (xa, calls) = if T::NAME == "dd" { (5.0 - 1e-12, 126) } else { (5.0 - 1e-9, 349) };
+    stall_check::<T>("T5", xa, calls, o).map(|_| ())
+}
+
+#[test]
+fn t5_first_step_scaled_dd() {
+    t5_check::<DD>(&lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t5_first_step_scaled_qd() {
+    t5_check::<QD>(&lane_opts::<QD>()).unwrap();
+}
+
+/// **T6, the ladder.** PG from 5 - 3e-14 in dd and qd passes iff `Err(Stall { x })` at `Stall x` after 20 calls to
+/// `series` (19 steps and the stall) and the first step asked `series_scaled` for exactly the rungs 2, -15 (dd) and
+/// 2, -6, -14, -22, -30 (qd).
+fn t6_check<T: Lane>(o: &Opts) -> Result<(), String> {
+    let xa = 5.0 - 3e-14;
+    let spy = stall_check::<T>("T6", xa, 20, o)?;
+    let rungs: Vec<i32> = spy.scaled.borrow().iter().filter(|r| r.0 == xa).map(|r| r.1).collect();
+    println!("T6 {}: rungs of the first step {rungs:?}", T::NAME);
+    let want: &[i32] = if T::NAME == "dd" { &[2, -15] } else { &[2, -6, -14, -22, -30] };
+    if rungs != want {
+        return Err(format!("rungs {rungs:?}, expected {want:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn t6_the_ladder_dd() {
+    t6_check::<DD>(&lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t6_the_ladder_qd() {
+    t6_check::<QD>(&lane_opts::<QD>()).unwrap();
+}
+
+/// **T6b, a start inside the stall region.** PG from `5.0 - 1e-14` (11 ulps below the pole) in dd and qd passes iff
+/// `Err(Stall { x })` with x the start, after one call to `series`: the step of 0.3 of the width is under half an ulp.
+fn t6b_check<T: Lane>(o: &Opts) -> Result<(), String> {
+    let xa = 5.0 - 1e-14;
+    assert_eq!(xa, "4.99999999999999023003738329862244427204132080078125".parse::<f64>().unwrap());
+    let (r, spy) = pg_from::<T>(xa, 10.0, o);
+    println!("T6b {}: {}, series calls {}", T::NAME, outcome(&r), spy.plain.get());
+    match r {
+        Err(Error::Stall { x }) if x.to_bits() == xa.to_bits() && spy.plain.get() == 1 => Ok(()),
+        _ => Err(format!("{}, {} calls to series", outcome(&r), spy.plain.get())),
+    }
+}
+
+#[test]
+fn t6b_start_inside_the_stall_dd() {
+    t6b_check::<DD>(&lane_opts::<DD>()).unwrap();
+}
+
+#[test]
+fn t6b_start_inside_the_stall_qd() {
+    t6b_check::<QD>(&lane_opts::<QD>()).unwrap();
+}
+
+/// two functions: the plain series has an infinity at (function 0, order 5), the scaled one at (1, 3) at every rung, or
+/// only above `finite_from` where that is set
+struct Dead {
+    finite_from: Option<i32>,
+}
+
+impl<T: Lane> SeriesSource<T> for Dead {
+    fn functions(&self) -> usize {
+        2
+    }
+    fn series(&self, _: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
+        out.iter_mut().enumerate().for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
+        out[5] = T::from_f64(f64::INFINITY);
+        dir * f64::INFINITY
+    }
+    fn series_scaled(&self, _: f64, dir: f64, nb: usize, q: i32, out: &mut [T]) -> Option<f64> {
+        out.iter_mut().enumerate().for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
+        if !self.finite_from.is_some_and(|f| q <= f) {
+            out[nb + 3] = T::from_f64(f64::INFINITY);
+        }
+        Some(dir * f64::INFINITY)
+    }
+}
+
+/// **T7, no finite rung.** The source above on [0, 10] passes iff `Err(NotFinite { f: 1, k: 3, .. })` (the last attempt's,
+/// not the plain one's), after one call to `series` and `1 + ceil((q0 + 1000) / W)` calls to `series_scaled`, `q0` = 3
+/// the exponent of the path's length and `W = max(1, 512 / nb)`: 42 (f64), 60 (dd) and 127 (qd), the first at rung 3 and
+/// the last at -1000. A source finite at every rung `q <= -500` returns `Ok`, so the check fails on it.
+fn t7_check<T: Lane>(src: Dead, o: &Opts) -> Result<(), String> {
+    let spy = Spy::new(src);
+    let r = Table::<T>::build(&spy, 0.0, 10.0, o);
+    let rungs: Vec<i32> = spy.scaled.borrow().iter().map(|r| r.1).collect();
+    println!(
+        "T7 {}: {}, series calls {}, scaled calls {}",
+        T::NAME,
+        outcome(&r),
+        spy.plain.get(),
+        rungs.len()
+    );
+    let want = match T::NAME {
+        "f64" => 42,
+        "dd" => 60,
+        _ => 127,
+    };
+    match r {
+        Err(Error::NotFinite { f: 1, k: 3, .. })
+            if spy.plain.get() == 1 && rungs.len() == want && rungs[0] == 3 && rungs[want - 1] == -1000 =>
+        {
+            Ok(())
+        }
+        _ => Err(format!("{}, {} calls to series, {} to series_scaled", outcome(&r), spy.plain.get(), rungs.len())),
+    }
+}
+
+fn t7<T: Lane>() {
+    t7_check::<T>(Dead { finite_from: None }, &lane_opts::<T>()).unwrap();
+    assert!(
+        t7_check::<T>(Dead { finite_from: Some(-500) }, &lane_opts::<T>()).is_err(),
+        "{}: a source finite at q <= -500 passes",
+        T::NAME
+    );
+}
+
+#[test]
+fn t7_no_finite_rung_f64() {
+    t7::<f64>();
+}
+
+#[test]
+fn t7_no_finite_rung_dd() {
+    t7::<DD>();
+}
+
+#[test]
+fn t7_no_finite_rung_qd() {
+    t7::<QD>();
+}
+
+/// PG in dd to 5 - 2e-14: its steps near the pole are scaled
+fn scaled_table() -> Table<DD> {
+    pg_from::<DD>(0.0, 5.0 - 2e-14, &lane_opts::<DD>()).0.unwrap()
+}
+
+/// `shifted` returns the unscaled coefficients where they are in range and panics, naming `shifted_scaled`, where the
+/// step was scaled because they are not
+#[test]
+#[should_panic(expected = "shifted_scaled")]
+fn shifted_panics_on_a_scaled_step() {
+    let mut out = vec![DD::zero(); DD::NB];
+    scaled_table().shifted(5.0 - 1e-12, 0, DD::NB, &mut out);
+}
+
+/// a plane over a scaled step: `TableJets` reads `Table::shifted` and panics with it (the plane stepper has no scaled
+/// variable)
+#[test]
+#[should_panic(expected = "shifted_scaled")]
+fn tablejets_panics_over_a_scaled_step() {
+    let tab = scaled_table();
+    let jets = TableJets::new(&tab, vec![(0, 0)]);
+    let mut out = Jets::<DD>::new(&[(0, 0)], DD::NB);
+    jets.jets(5.0 - 1e-12, DD::NB, &mut out);
+}
+
+/// the same two calls on a plain step of the same table return the unscaled coefficients: `TableJets` gives the same
+/// parts as `shifted`, and `scaled_c1` of them (q 0) is at most `bar` = 10 tail. The coefficient error of the same jets
+/// is printed: a shifted truncated series is not accurate coefficient by coefficient at the high orders, on a plain step
+/// either
+#[test]
+fn lookups_on_a_plain_step_return() {
+    let tab = scaled_table();
+    let x0 = 1.0;
+    let i = tab.find(x0).unwrap();
+    assert_eq!(tab.scale(i), 0);
+    let mut out = vec![DD::zero(); DD::NB];
+    tab.shifted(x0, 0, DD::NB, &mut out);
+    let jets = TableJets::new(&tab, vec![(0, 0)]);
+    let mut j = Jets::<DD>::new(&[(0, 0)], DD::NB);
+    jets.jets(x0, DD::NB, &mut j);
+    for (k, c) in out.iter().enumerate() {
+        assert_eq!(c.parts(), j.ent[0].c[k].parts(), "order {k}");
+    }
+    let e = scaled_c1(&out, x0, 0, tab.width(i));
+    println!(
+        "plain step {i}: C1 {e:.3e}, coefficient error {:.3e}",
+        coefficient_error::<DD, QD>(&out, x0, 0)
+    );
+    assert!(e <= bar::<DD>(), "C1 {e:e}");
 }

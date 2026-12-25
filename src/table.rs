@@ -52,12 +52,37 @@
 //! `TableControl::Unscaled` of the feature `mutate`). Only IEEE operations are used, so the step points are the same
 //! bits on every platform and backend.
 //!
+//! # Scaled steps
+//!
+//! A pole at distance d gives coefficients of size `d^-(k+1)`, and every part of a multidouble shares `f64`'s range, so
+//! the series of order `nb - 1` overflows at `d = f64::MAX^(-1/nb)` times the function's scale. A source that overrides
+//! [`SeriesSource::series_scaled`] gets past it. Where `series` returns a coefficient that is not finite, the table asks
+//! for the coefficients `c_k 2^(q k)` instead, the series in the variable `t 2^-q`. It tries `q` the exponent of the
+//! previous step's width (of `limit` on the first step), then lowers it by `max(1, 512 / nb)` until every coefficient is
+//! finite, down to -1000, and returns [`Error::NotFinite`] from the last attempt where none is. A source that does not
+//! override the method gets the plain attempt's [`Error::NotFinite`], as before.
+//!
+//! The rule is exactly invariant under the scaling (it reads mantissas and powers of two), so the step is the one the
+//! unscaled series would have given: the search runs on the scaled coefficients with the cap `limit / fraction 2^q`, and
+//! the width is its result times `2^q`. The step stores `q` ([`Table::scale`]) and the scaled coefficients
+//! ([`Table::series`]). [`Table::shifted_scaled`] shifts them in the scaled variable; [`Table::shifted`] would have to
+//! unscale them, and panics where that overflows.
+//!
 //! # Limits
 //!
-//! * **A singularity on or near the path.** A pole at distance d gives coefficients of size `d^-(k+1)`, and every part of
-//!   a multidouble shares `f64`'s range, so the series of order `nb - 1` overflows at `d = f64::MAX^(-1/nb)` times the
-//!   function's scale (5.6e-11 at nb 30, 7.4e-6 at nb 60) and [`Error::NotFinite`] is returned there; in `f64`, where
-//!   the step stops moving `x` first, [`Error::Stall`]. A table cannot be built closer to a singularity than that.
+//! * **A singularity on or near the path, for a source without `series_scaled`.** A pole at distance d gives
+//!   coefficients of size `d^-(k+1)`, so the series of order `nb - 1` overflows at `d = f64::MAX^(-1/nb)` times the
+//!   function's scale: 5.3e-11 at nb 30 and 7.3e-6 at nb 60 by the formula, and `NotFinite` is returned there (measured
+//!   on a march toward the pole of `1/(x - 5)`: at 5.27e-11 in `DD` and 7.13e-6 in `QD`); in `f64`, where the step stops
+//!   moving `x` first, [`Error::Stall`].
+//! * **A singularity on the path, for a source with it.** The table reaches `Error::Stall`: the step no longer moves `x`.
+//!   For `1/(x - 5)` that is 8.9e-15 below the pole in `f64` and 1.3e-14 in `DD` and `QD`, 10 and 15 ulps.
+//! * **A plane over a scaled step.** [`TableJets`] reads [`Table::shifted`], which panics on a scaled step whose unscaled
+//!   coefficients overflow: a plane stepper cannot run over one. The plane stepper has no scaled variable.
+//! * **Underflow.** The stored coefficients are in `f64`'s range too. Where `d^-(k+1)` underflows to zero (a pole far from
+//!   the path, a function of tiny scale) the rule sees no tail and the table takes the cap step `limit`, silently. A pole
+//!   at `p = 5 2^100` to `5 2^900` with the path `[0, p / 2]` gives one step of `p / 2` in `f64`, `DD` and `QD`, where a
+//!   pole at 5 gives 15, 21 and 22 steps. The ladder only lowers `q`; no scaled step is tried to raise small coefficients.
 //! * **The consumer's reach**, above: the table does not know the consumer's step. [`TableJets`] caps the plane's; any
 //!   other consumer must read [`Table::headroom`].
 //! * **`last`**, above: a symmetry of the function about a step start.
@@ -67,9 +92,10 @@
 //! [`Table::shifted`] takes the stored series of the step that holds `x0` (a boundary belongs to the step that starts
 //! there) and shifts it by `delta = x0 - start`, formed in the lane's own type: the difference of two `f64` numbers is
 //! exact in `DD`, `QD` and `OD`, and rounded in `f64` where the two are not within a factor of 2 of each other.
+//! [`Table::shifted_scaled`] does the same for a scaled step, by `delta 2^-q`, and gives the jets in the scaled variable.
 //!
 //! [`Table::headroom`] gives `width - |x0 - start|`, how far a step from `x0` stays inside the converged width.
-use crate::bits::pow2;
+use crate::bits::{ilog2, pow2};
 use crate::plane::{JetSource, Jets, Real};
 use std::fmt;
 
@@ -85,6 +111,16 @@ pub trait SeriesSource<T: Real> {
     /// in that direction is read. Returns the farthest point, in that direction, up to which these series hold (the end
     /// of the piece), or `dir` times infinity where they hold without limit.
     fn series(&self, x0: f64, dir: f64, nb: usize, out: &mut [T]) -> f64;
+    /// The same series in the variable `t 2^-q`, for a source whose coefficients overflow `f64`'s range near a
+    /// singularity: `out[f * nb + k]` is `c_k 2^(q k)`, `c_k` the coefficient of `series`, and the return is `series`'s.
+    /// The table calls it only where `series` returned a coefficient that is not finite ([module docs](self)). The
+    /// source forms each scaled coefficient without the overflowing intermediate (for a pole at distance d,
+    /// `(c_(k-1) 2^q) / d` and not `(c_(k-1) / d) 2^q`); a coefficient that is the exact power of two times the plain one
+    /// gives the step the plain series would have given. The default is `None`: no scaled form, and the table returns
+    /// [`Error::NotFinite`] as it does for any source that does not override this.
+    fn series_scaled(&self, _x0: f64, _dir: f64, _nb: usize, _q: i32, _out: &mut [T]) -> Option<f64> {
+        None
+    }
 }
 
 /// The settings of [`Table::build`]
@@ -305,6 +341,54 @@ fn width_of(terms: &[Terms], cap: f64, o: &Opts, tail: f64) -> f64 {
     lo
 }
 
+/// the function and order of the first coefficient of `buf` (`nf` rows of `nb`) that is not finite
+fn non_finite<T: Real>(buf: &[T], nb: usize) -> Option<(usize, usize)> {
+    buf.iter().position(|v| !v.to_f64().is_finite()).map(|i| (i / nb, i % nb))
+}
+
+/// `x` times 2^e, by exact powers in steps that stay in range: infinite where the product overflows
+fn scale_by<T: Real>(mut x: T, mut e: i64) -> T {
+    e = e.clamp(-2300, 2300);
+    while e > 1000 {
+        x = x * T::from_f64(pow2(1000));
+        e -= 1000;
+    }
+    while e < -1000 {
+        x = x * T::from_f64(pow2(-1000));
+        e += 1000;
+    }
+    x * T::from_f64(pow2(e as i32))
+}
+
+/// The scaled series at `x` for a step whose plain series (`plain`, the error for its first coefficient that is not
+/// finite) is not: the first rung of the ladder ([module docs](self)) whose coefficients are all finite, as `(valid, q)`.
+/// `first` is the distance the rung `q` is taken from, the previous step's width or the reach of the first step. The error
+/// is `plain` where the source has no scaled form, and the last rung's first coefficient that is not finite where none is.
+fn scaled_series<T: Real, S: SeriesSource<T>>(
+    src: &S,
+    x: f64,
+    dir: f64,
+    nb: usize,
+    first: f64,
+    plain: Error,
+    buf: &mut [T],
+) -> Result<(f64, i32), Error> {
+    let rung = (512 / nb).max(1) as i32;
+    let mut q = if first > 0.0 && first.is_finite() { ilog2(first) } else { 0 }.clamp(-1000, 1000);
+    loop {
+        let Some(valid) = src.series_scaled(x, dir, nb, q, buf) else {
+            return Err(plain);
+        };
+        let Some((f, k)) = non_finite(buf, nb) else {
+            return Ok((valid, q));
+        };
+        if q == -1000 {
+            return Err(Error::NotFinite { x, f, k });
+        }
+        q = (q - rung).max(-1000);
+    }
+}
+
 /// The first `kj` coefficients of the polynomial `c` (about its start) about the point `delta` from it: the repeated
 /// synthetic division, `c.len() kj` multiply-adds. Entries of `c` past `kj` hold intermediate values on return.
 pub fn shift<T: Real>(c: &mut [T], delta: T, kj: usize) {
@@ -328,6 +412,8 @@ pub struct Table<T: Real> {
     start: Vec<f64>,
     end: Vec<f64>,
     width: Vec<f64>,
+    /// the exponent of each step's scaling, 0 for a plain step ([module docs](self))
+    q: Vec<i32>,
     /// `c[(step * nf + f) * nb + k]`
     c: Vec<T>,
     #[cfg(feature = "mutate")]
@@ -392,6 +478,7 @@ impl<T: Real> Table<T> {
             start: Vec::new(),
             end: Vec::new(),
             width: Vec::new(),
+            q: Vec::new(),
             c: Vec::new(),
             #[cfg(feature = "mutate")]
             control: opts.control,
@@ -402,15 +489,13 @@ impl<T: Real> Table<T> {
             if t.start.len() >= opts.max_steps {
                 return Err(Error::TooManySteps { x });
             }
-            let valid = src.series(x, dir, nb, &mut buf);
-            for (i, v) in buf.iter().enumerate() {
-                if !v.to_f64().is_finite() {
-                    return Err(Error::NotFinite {
-                        x,
-                        f: i / nb,
-                        k: i % nb,
-                    });
-                }
+            let mut valid = src.series(x, dir, nb, &mut buf);
+            let mut q = 0;
+            if let Some((f, k)) = non_finite(&buf, nb) {
+                let ahead = ((valid - x) * dir).min((xb - x).abs());
+                let reach = if ahead > 0.0 { ahead } else { (xb - x).abs() };
+                let first = t.width.last().copied().unwrap_or_else(|| reach.min(opts.hmax));
+                (valid, q) = scaled_series(src, x, dir, nb, first, Error::NotFinite { x, f, k }, &mut buf)?;
             }
             let to_valid = (valid - x) * dir;
             if to_valid.is_nan() || to_valid <= 0.0 {
@@ -427,7 +512,11 @@ impl<T: Real> Table<T> {
             let to_stop = (stop - x).abs();
             let limit = to_stop.min(opts.hmax);
             let terms: Vec<Terms> = (0..nf).map(|f| Terms::of(&buf[f * nb..(f + 1) * nb])).collect();
-            let w = width_of(&terms, limit / fraction, opts, tail);
+            let cap = limit / fraction;
+            let w = scale2(
+                width_of(&terms, scale2(cap, -i64::from(q)), opts, tail),
+                i64::from(q),
+            );
             #[allow(unused_mut)]
             let mut h = (fraction * w).min(limit);
             #[cfg(feature = "mutate")]
@@ -446,6 +535,7 @@ impl<T: Real> Table<T> {
             t.start.push(x);
             t.end.push(x1);
             t.width.push(w);
+            t.q.push(q);
             t.c.extend_from_slice(&buf);
             x = x1;
         }
@@ -485,7 +575,17 @@ impl<T: Real> Table<T> {
         self.width[i]
     }
 
-    /// The stored coefficients `0..nb` of function `f` about the start of step `i`
+    /// The exponent `q` of step `i`: 0 for a plain step; otherwise the stored coefficients are `c_k 2^(q k)`, those of the
+    /// series in `t 2^-q` ([module docs](self))
+    ///
+    /// # Panics
+    /// A step outside the table.
+    pub fn scale(&self, i: usize) -> i32 {
+        assert!(i < self.steps(), "Table::scale: step {i} of {}", self.steps());
+        self.q[i]
+    }
+
+    /// The stored coefficients `0..nb` of function `f` about the start of step `i`, scaled where [`Table::scale`] is not 0
     ///
     /// # Panics
     /// A step or function outside the table.
@@ -519,29 +619,55 @@ impl<T: Real> Table<T> {
         T::from_f64(x0) - T::from_f64(self.start[i])
     }
 
+    /// The step that holds `x0` for a lookup of `kj` coefficients of function `f` into `out`
+    fn lookup(&self, name: &str, x0: f64, f: usize, kj: usize, out: &[T]) -> usize {
+        assert!(f < self.nf, "{name}: function {f} of {}", self.nf);
+        assert!((1..=self.nb).contains(&kj), "{name}: kj = {kj} must be in 1..={}", self.nb);
+        assert!(out.len() >= kj, "{name}: out holds {} coefficients, not {kj}", out.len());
+        self.find(x0)
+            .unwrap_or_else(|| panic!("{name}: x0 = {x0} is outside the table"))
+    }
+
     /// The jets of function `f` about `x0`: coefficients `0..kj` of the stored series of the step that holds `x0`,
     /// shifted by `x0 - start` (exact in the lane's type where the lane is wider than `f64`) into `out[..kj]`.
     ///
     /// # Panics
-    /// `x0` outside the path, `f` outside the functions, `kj` outside 1..=nb, `out` shorter than `kj`.
+    /// `x0` outside the path, `f` outside the functions, `kj` outside 1..=nb, `out` shorter than `kj`; a scaled step
+    /// ([`Table::scale`] not 0) where one of the `kj` coefficients is beyond `f64`'s range once unscaled, which is where
+    /// the step was scaled for. [`Table::shifted_scaled`] gives them in the scaled variable.
     pub fn shifted(&self, x0: f64, f: usize, kj: usize, out: &mut [T]) {
-        assert!(f < self.nf, "Table::shifted: function {f} of {}", self.nf);
-        assert!(
-            (1..=self.nb).contains(&kj),
-            "Table::shifted: kj = {kj} must be in 1..={}",
-            self.nb
-        );
-        assert!(
-            out.len() >= kj,
-            "Table::shifted: out holds {} coefficients, not {kj}",
-            out.len()
-        );
-        let i = self
-            .find(x0)
-            .unwrap_or_else(|| panic!("Table::shifted: x0 = {x0} is outside the table"));
+        let i = self.lookup("Table::shifted", x0, f, kj, out);
+        let q = self.shifted_in(i, x0, f, kj, out);
+        if q != 0 {
+            for (k, v) in out[..kj].iter_mut().enumerate() {
+                *v = scale_by(*v, -i64::from(q) * k as i64);
+                assert!(
+                    v.to_f64().is_finite(),
+                    "Table::shifted: coefficient {k} of function {f} at x0 = {x0} is beyond f64's range unscaled (step \
+                     {i} is scaled by 2^{q}); use Table::shifted_scaled"
+                );
+            }
+        }
+    }
+
+    /// The jets of function `f` about `x0` in the variable of the step that holds `x0`: `out[k]` is `c_k 2^(q k)` for the
+    /// `c_k` of [`Table::shifted`], the series in `t 2^-q`, and the return is `q` ([`Table::scale`]; 0 on a plain step,
+    /// where this is `shifted`). The coefficients of a scaled step stay finite where `shifted` panics.
+    ///
+    /// # Panics
+    /// `x0` outside the path, `f` outside the functions, `kj` outside 1..=nb, `out` shorter than `kj`.
+    pub fn shifted_scaled(&self, x0: f64, f: usize, kj: usize, out: &mut [T]) -> i32 {
+        let i = self.lookup("Table::shifted_scaled", x0, f, kj, out);
+        self.shifted_in(i, x0, f, kj, out)
+    }
+
+    /// The first `kj` coefficients of function `f` of step `i` shifted to `x0` in the step's own variable, and its `q`
+    fn shifted_in(&self, i: usize, x0: f64, f: usize, kj: usize, out: &mut [T]) -> i32 {
+        let q = self.q[i];
         let mut buf = self.series(i, f).to_vec();
-        shift(&mut buf, self.delta(i, x0), kj);
+        shift(&mut buf, scale_by(self.delta(i, x0), -i64::from(q)), kj);
         out[..kj].copy_from_slice(&buf[..kj]);
+        q
     }
 
     /// How far a step from `x0` stays inside the width of its table step: `width - |x0 - start|`, at least 0. It is a
@@ -567,6 +693,7 @@ impl<T: Real> Table<T> {
             start: self.start.clone(),
             end: self.end.clone(),
             width: self.width.clone(),
+            q: self.q.clone(),
             c: self.c.iter().map(|&x| conv(x)).collect(),
             #[cfg(feature = "mutate")]
             control: self.control,
