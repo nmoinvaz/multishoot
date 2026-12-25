@@ -2166,7 +2166,7 @@ fn stall_check<T: Lane>(label: &str, xa: f64, calls: usize, o: &Opts) -> Result<
         spy.scaled.borrow().len()
     );
     let Err(Error::Stall { x }) = r else {
-        return Err(format!("{}", outcome(&r)));
+        return Err(outcome(&r));
     };
     println!("{label} {}: Stall x bits {:016x}", T::NAME, x.to_bits());
     if !(x < 5.0 && 5.0 - x < 1e-9) {
@@ -2233,7 +2233,7 @@ fn coefficient_error<T: Lane, W: Lane>(got: &[T], x0: f64, q: i32) -> f64 {
 
 /// C1 for jets `got` in the scaled variable `t = h 2^-q` about x0 (q 0 on a plain step): the largest over h = u 0.7 w
 /// (u in 0, 1/4, 1/2, 3/4, 1) of `|sum_k got_k t^k - 1/(x0 + h - 5)| / sum_k |got_k| t^k`, infinity where a coefficient
-/// is not finite
+/// is not finite, and NaN where the error is
 fn scaled_c1<T: Lane>(got: &[T], x0: f64, q: i32, w: f64) -> f64 {
     if got.iter().any(|c| !c.to_f64().is_finite()) {
         return f64::INFINITY;
@@ -2249,7 +2249,11 @@ fn scaled_c1<T: Lane>(got: &[T], x0: f64, q: i32, w: f64) -> f64 {
             tk *= t.to_f64();
         }
         let r = (T::from_f64(x0) + T::from_f64(h) - T::from_f64(5.0)).recip();
-        worst = worst.max((p - r).to_f64().abs() / sc);
+        let e = (p - r).to_f64().abs() / sc;
+        if e.is_nan() {
+            return f64::NAN;
+        }
+        worst = worst.max(e);
     }
     worst
 }
@@ -2275,7 +2279,7 @@ fn t2a_check<T: Lane, W: Lane>(o: &Opts) -> Result<(), String> {
         if q != tab.scale(i) || q == 0 {
             return Err(format!("q = {q}, the step's scale {}", tab.scale(i)));
         }
-        if !(e <= bar::<T>()) {
+        if exceeds(e, bar::<T>()) {
             return Err(format!("x0 = {x0}: C1 {e:e} above {:e}", bar::<T>()));
         }
         let mut plain = vec![T::zero(); T::NB];
@@ -2311,14 +2315,25 @@ fn t2b_check<T: Lane, W: Lane>(xa: f64, rung: i32, o: &Opts) -> Result<(), Strin
         "T2b {}: xa = 5 + {:.4e}, rungs tried {:?}, accepted {q}, step 0 is {:.3e} long",
         T::NAME,
         xa - 5.0,
-        spy.scaled.borrow().iter().filter(|r| r.0 == xa).map(|r| r.1).collect::<Vec<_>>(),
+        spy.scaled
+            .borrow()
+            .iter()
+            .filter(|r| r.0 == xa)
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
         tab.bounds(0).1 - tab.bounds(0).0
     );
     if q != rung {
         return Err(format!("accepted rung {q}, predicted {rung}"));
     }
     let (s, e) = tab.bounds(0);
-    let mut xs = vec![s, s + 0.25 * (e - s), s + 0.5 * (e - s), s + 0.75 * (e - s), e.next_down()];
+    let mut xs = vec![
+        s,
+        s + 0.25 * (e - s),
+        s + 0.5 * (e - s),
+        s + 0.75 * (e - s),
+        e.next_down(),
+    ];
     xs.retain(|&x| tab.find(x) == Some(0));
     xs.dedup_by_key(|x| x.to_bits());
     println!("T2b {}: {} distinct points in step 0", T::NAME, xs.len());
@@ -2332,7 +2347,7 @@ fn t2b_check<T: Lane, W: Lane>(xa: f64, rung: i32, o: &Opts) -> Result<(), Strin
             x0 - s,
             coefficient_error::<T, W>(&out, x0, got)
         );
-        if got != q || !(err <= bar::<T>()) {
+        if got != q || exceeds(err, bar::<T>()) {
             return Err(format!("x0 = {x0}: q {got}, C1 {err:e} above {:e}", bar::<T>()));
         }
     }
@@ -2372,7 +2387,11 @@ fn t3a_compare(tab: &Table<DD>, base: &Table<DD>, e: i32) -> Result<(), String> 
             return Err(format!("step {i}: [{ts}, {te}] against [{}, {}]", bs * s, be * s));
         }
         if tab.width(i).to_bits() != (base.width(i) * s).to_bits() {
-            return Err(format!("step {i}: width {} against {}", tab.width(i), base.width(i) * s));
+            return Err(format!(
+                "step {i}: width {} against {}",
+                tab.width(i),
+                base.width(i) * s
+            ));
         }
         for (k, (a, b)) in tab.series(i, 0).iter().zip(base.series(i, 0)).enumerate() {
             for (pa, pb) in a.parts().iter().zip(b.parts()) {
@@ -2400,7 +2419,10 @@ fn t3a_the_rule_is_covariant() {
     for e in [-12, -9, 9, 12] {
         let tab = at(e);
         t3a_compare(&tab, &base, e).unwrap_or_else(|m| panic!("e = {e}: {m}"));
-        assert!(t3a_compare(&tab, &base, e + 1).is_err(), "e = {e}: the table of e + 1 matches");
+        assert!(
+            t3a_compare(&tab, &base, e + 1).is_err(),
+            "e = {e}: the table of e + 1 matches"
+        );
     }
 }
 
@@ -2474,21 +2496,38 @@ fn t3b_check<T: Lane>(case: &Case, o: &Opts) -> Result<usize, String> {
         scaled += usize::from(q != 0);
         for f in 0..plain.functions() {
             for (k, (a, b)) in tab.series(i, f).iter().zip(plain.series(i, f)).enumerate() {
-                let want: Vec<f64> = b.parts().iter().map(|&x| times_pow2::<f64>(x, i64::from(q) * k as i64)).collect();
-                if b.parts().iter().zip(&want).any(|(&x, w)| x != 0.0 && w.abs() < f64::MIN_POSITIVE) {
+                let want: Vec<f64> = b
+                    .parts()
+                    .iter()
+                    .map(|&x| times_pow2::<f64>(x, i64::from(q) * k as i64))
+                    .collect();
+                if b.parts()
+                    .iter()
+                    .zip(&want)
+                    .any(|(&x, w)| x != 0.0 && w.abs() < f64::MIN_POSITIVE)
+                {
                     let diff: f64 = a.parts().iter().zip(&want).map(|(x, w)| x - w).sum();
                     if diff.abs() > 16.0 * f64::from_bits(1) {
-                        return Err(format!("step {i}, function {f}, c_{k}: {:?} against {want:?}", a.parts()));
+                        return Err(format!(
+                            "step {i}, function {f}, c_{k}: {:?} against {want:?}",
+                            a.parts()
+                        ));
                     }
                     underflow += 1;
                 } else if a.parts().iter().zip(&want).any(|(x, w)| x.to_bits() != w.to_bits()) {
                     let (pa, pb) = (a.parts(), b.parts());
-                    return Err(format!("step {i}, function {f}, c_{k}: {pa:?} is not {pb:?} 2^({q} {k})"));
+                    return Err(format!(
+                        "step {i}, function {f}, c_{k}: {pa:?} is not {pb:?} 2^({q} {k})"
+                    ));
                 }
             }
         }
     }
-    println!("T3b {} {}: {underflow} coefficients with a part below f64's normal range", case.name, T::NAME);
+    println!(
+        "T3b {} {}: {underflow} coefficients with a part below f64's normal range",
+        case.name,
+        T::NAME
+    );
     Ok(scaled)
 }
 
@@ -2523,10 +2562,26 @@ fn t4<T: Lane>() {
         let o = opts_for::<T>(&case, 4, Ctl::None);
         let tab = Table::<T>::build(&Quiet(case.src()), case.xa, case.xb, &o).unwrap();
         assert_eq!(digest(&tab), recorded::<T>(&case), "{} {}", case.name, T::NAME);
-        assert!((0..tab.steps()).all(|i| tab.scale(i) == 0), "{} {}: a scaled step", case.name, T::NAME);
+        assert!(
+            (0..tab.steps()).all(|i| tab.scale(i) == 0),
+            "{} {}: a scaled step",
+            case.name,
+            T::NAME
+        );
         let tab = Table::<T>::build(&Always(case.src()), case.xa, case.xb, &o).unwrap();
-        println!("T4 {} {}: always-scaled digest {:016x}", case.name, T::NAME, digest(&tab));
-        assert_ne!(digest(&tab), recorded::<T>(&case), "{} {}: the broken input leaves the digest", case.name, T::NAME);
+        println!(
+            "T4 {} {}: always-scaled digest {:016x}",
+            case.name,
+            T::NAME,
+            digest(&tab)
+        );
+        assert_ne!(
+            digest(&tab),
+            recorded::<T>(&case),
+            "{} {}: the broken input leaves the digest",
+            case.name,
+            T::NAME
+        );
     }
 }
 
@@ -2549,7 +2604,11 @@ fn t4_opt_in_is_quiet_qd() {
 /// distance at which the plain series overflows (5.3e-11, 7.3e-6): passes iff `Err(Stall { x })` at `Stall x` after 126
 /// (dd) and 349 (qd) calls to `series`, the prototype's 125 and 348 steps and the call that stalls.
 fn t5_check<T: Lane>(o: &Opts) -> Result<(), String> {
-    let (xa, calls) = if T::NAME == "dd" { (5.0 - 1e-12, 126) } else { (5.0 - 1e-9, 349) };
+    let (xa, calls) = if T::NAME == "dd" {
+        (5.0 - 1e-12, 126)
+    } else {
+        (5.0 - 1e-9, 349)
+    };
     stall_check::<T>("T5", xa, calls, o).map(|_| ())
 }
 
@@ -2571,7 +2630,11 @@ fn t6_check<T: Lane>(o: &Opts) -> Result<(), String> {
     let spy = stall_check::<T>("T6", xa, 20, o)?;
     let rungs: Vec<i32> = spy.scaled.borrow().iter().filter(|r| r.0 == xa).map(|r| r.1).collect();
     println!("T6 {}: rungs of the first step {rungs:?}", T::NAME);
-    let want: &[i32] = if T::NAME == "dd" { &[2, -15] } else { &[2, -6, -14, -22, -30] };
+    let want: &[i32] = if T::NAME == "dd" {
+        &[2, -15]
+    } else {
+        &[2, -6, -14, -22, -30]
+    };
     if rungs != want {
         return Err(format!("rungs {rungs:?}, expected {want:?}"));
     }
@@ -2592,7 +2655,12 @@ fn t6_the_ladder_qd() {
 /// `Err(Stall { x })` with x the start, after one call to `series`: the step of 0.3 of the width is under half an ulp.
 fn t6b_check<T: Lane>(o: &Opts) -> Result<(), String> {
     let xa = 5.0 - 1e-14;
-    assert_eq!(xa, "4.99999999999999023003738329862244427204132080078125".parse::<f64>().unwrap());
+    assert_eq!(
+        xa,
+        "4.99999999999999023003738329862244427204132080078125"
+            .parse::<f64>()
+            .unwrap()
+    );
     let (r, spy) = pg_from::<T>(xa, 10.0, o);
     println!("T6b {}: {}, series calls {}", T::NAME, outcome(&r), spy.plain.get());
     match r {
@@ -2622,12 +2690,16 @@ impl<T: Lane> SeriesSource<T> for Dead {
         2
     }
     fn series(&self, _: f64, dir: f64, nb: usize, out: &mut [T]) -> f64 {
-        out.iter_mut().enumerate().for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
+        out.iter_mut()
+            .enumerate()
+            .for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
         out[5] = T::from_f64(f64::INFINITY);
         dir * f64::INFINITY
     }
     fn series_scaled(&self, _: f64, dir: f64, nb: usize, q: i32, out: &mut [T]) -> Option<f64> {
-        out.iter_mut().enumerate().for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
+        out.iter_mut()
+            .enumerate()
+            .for_each(|(i, v)| *v = T::from_f64(f64::from(i % nb == 0)));
         if !self.finite_from.is_some_and(|f| q <= f) {
             out[nb + 3] = T::from_f64(f64::INFINITY);
         }
@@ -2661,14 +2733,25 @@ fn t7_check<T: Lane>(src: Dead, o: &Opts) -> Result<(), String> {
         {
             Ok(())
         }
-        _ => Err(format!("{}, {} calls to series, {} to series_scaled", outcome(&r), spy.plain.get(), rungs.len())),
+        _ => Err(format!(
+            "{}, {} calls to series, {} to series_scaled",
+            outcome(&r),
+            spy.plain.get(),
+            rungs.len()
+        )),
     }
 }
 
 fn t7<T: Lane>() {
     t7_check::<T>(Dead { finite_from: None }, &lane_opts::<T>()).unwrap();
     assert!(
-        t7_check::<T>(Dead { finite_from: Some(-500) }, &lane_opts::<T>()).is_err(),
+        t7_check::<T>(
+            Dead {
+                finite_from: Some(-500)
+            },
+            &lane_opts::<T>()
+        )
+        .is_err(),
         "{}: a source finite at q <= -500 passes",
         T::NAME
     );

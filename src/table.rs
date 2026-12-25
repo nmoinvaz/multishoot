@@ -343,7 +343,9 @@ fn width_of(terms: &[Terms], cap: f64, o: &Opts, tail: f64) -> f64 {
 
 /// the function and order of the first coefficient of `buf` (`nf` rows of `nb`) that is not finite
 fn non_finite<T: Real>(buf: &[T], nb: usize) -> Option<(usize, usize)> {
-    buf.iter().position(|v| !v.to_f64().is_finite()).map(|i| (i / nb, i % nb))
+    buf.iter()
+        .position(|v| !v.to_f64().is_finite())
+        .map(|i| (i / nb, i % nb))
 }
 
 /// `x` times 2^e, by exact powers in steps that stay in range: infinite where the product overflows
@@ -374,7 +376,12 @@ fn scaled_series<T: Real, S: SeriesSource<T>>(
     buf: &mut [T],
 ) -> Result<(f64, i32), Error> {
     let rung = (512 / nb).max(1) as i32;
-    let mut q = if first > 0.0 && first.is_finite() { ilog2(first) } else { 0 }.clamp(-1000, 1000);
+    let mut q = if first > 0.0 && first.is_finite() {
+        ilog2(first)
+    } else {
+        0
+    }
+    .clamp(-1000, 1000);
     loop {
         let Some(valid) = src.series_scaled(x, dir, nb, q, buf) else {
             return Err(plain);
@@ -513,10 +520,7 @@ impl<T: Real> Table<T> {
             let limit = to_stop.min(opts.hmax);
             let terms: Vec<Terms> = (0..nf).map(|f| Terms::of(&buf[f * nb..(f + 1) * nb])).collect();
             let cap = limit / fraction;
-            let w = scale2(
-                width_of(&terms, scale2(cap, -i64::from(q)), opts, tail),
-                i64::from(q),
-            );
+            let w = scale2(width_of(&terms, scale2(cap, -i64::from(q)), opts, tail), i64::from(q));
             #[allow(unused_mut)]
             let mut h = (fraction * w).min(limit);
             #[cfg(feature = "mutate")]
@@ -622,8 +626,16 @@ impl<T: Real> Table<T> {
     /// The step that holds `x0` for a lookup of `kj` coefficients of function `f` into `out`
     fn lookup(&self, name: &str, x0: f64, f: usize, kj: usize, out: &[T]) -> usize {
         assert!(f < self.nf, "{name}: function {f} of {}", self.nf);
-        assert!((1..=self.nb).contains(&kj), "{name}: kj = {kj} must be in 1..={}", self.nb);
-        assert!(out.len() >= kj, "{name}: out holds {} coefficients, not {kj}", out.len());
+        assert!(
+            (1..=self.nb).contains(&kj),
+            "{name}: kj = {kj} must be in 1..={}",
+            self.nb
+        );
+        assert!(
+            out.len() >= kj,
+            "{name}: out holds {} coefficients, not {kj}",
+            out.len()
+        );
         self.find(x0)
             .unwrap_or_else(|| panic!("{name}: x0 = {x0} is outside the table"))
     }
