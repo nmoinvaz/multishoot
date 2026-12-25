@@ -1154,7 +1154,8 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     /// A0: the quadratic `a0 + a1 s + a2 s^2` of A0's series in the step has a real root `s_r` ahead with
     /// `0 < dir s_r <= reach hs`, `hs` the planned step in `s`. The coefficients are divided by the largest, which the
     /// roots do not see, so that `a1^2` neither overflows nor flushes. No real root, a coefficient that is not finite,
-    /// or a planned step that is not a positive finite number: no.
+    /// or a planned step that is not a positive finite number: no. A coefficient more than `f64`'s range below the
+    /// largest flushes to zero in that division, and `Auto` then takes the step as `Conserve` does.
     fn approaches_zero(&self, reach: f64) -> bool {
         let a = self.rec.a0_series(2);
         let big = a.iter().map(|v| v.to_f64().abs()).fold(0.0f64, f64::max);
