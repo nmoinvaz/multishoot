@@ -2872,7 +2872,12 @@ fn fired(what: &str, ran: Result<(), String>, declared: bool, wrong: &mut Vec<St
 fn control_no_exponent() {
     let c = TableControl::NoExponent;
     let mut wrong = vec![];
-    fired("NoExponent T1 f64", t1_check::<f64>(&broken::<f64>(c)), false, &mut wrong);
+    fired(
+        "NoExponent T1 f64",
+        t1_check::<f64>(&broken::<f64>(c)),
+        false,
+        &mut wrong,
+    );
     fired("NoExponent T1 dd", t1_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
     fired("NoExponent T1 qd", t1_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
     fired("NoExponent T5 dd", t5_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
@@ -2887,8 +2892,18 @@ fn control_no_exponent() {
 fn control_shift_no_exponent() {
     let c = TableControl::ShiftNoExponent;
     let mut wrong = vec![];
-    fired("ShiftNoExponent T2a dd", t2a_check::<DD, QD>(&broken::<DD>(c)), true, &mut wrong);
-    fired("ShiftNoExponent T2a qd", t2a_check::<QD, OD>(&broken::<QD>(c)), true, &mut wrong);
+    fired(
+        "ShiftNoExponent T2a dd",
+        t2a_check::<DD, QD>(&broken::<DD>(c)),
+        true,
+        &mut wrong,
+    );
+    fired(
+        "ShiftNoExponent T2a qd",
+        t2a_check::<QD, OD>(&broken::<QD>(c)),
+        true,
+        &mut wrong,
+    );
     let dd = t2b_check::<DD, QD>(t2b_dd_start(), -15, &broken::<DD>(c));
     fired("ShiftNoExponent T2b dd", dd, false, &mut wrong);
     let qd = t2b_check::<QD, OD>(t2b_qd_start(), -14, &broken::<QD>(c));
@@ -2905,7 +2920,12 @@ fn cap_unscaled<T: Lane>() {
         let mut o = opts_for::<T>(&case, 4, Ctl::None);
         o.control = TableControl::CapUnscaled;
         let ran = t3b_check::<T>(&case, &o).map(|_| ());
-        fired(&format!("CapUnscaled T3b {} {}", case.name, T::NAME), ran, true, &mut wrong);
+        fired(
+            &format!("CapUnscaled T3b {} {}", case.name, T::NAME),
+            ran,
+            true,
+            &mut wrong,
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

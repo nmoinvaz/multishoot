@@ -539,7 +539,10 @@ impl<T: Real> Table<T> {
             if opts.control == TableControl::CapUnscaled {
                 cap_q = 0;
             }
-            let w = scale2(width_of(&terms, scale2(cap, -i64::from(cap_q)), opts, tail), i64::from(q));
+            let w = scale2(
+                width_of(&terms, scale2(cap, -i64::from(cap_q)), opts, tail),
+                i64::from(q),
+            );
             #[allow(unused_mut)]
             let mut h = (fraction * w).min(limit);
             #[cfg(feature = "mutate")]
