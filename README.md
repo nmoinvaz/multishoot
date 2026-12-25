@@ -97,15 +97,22 @@ background has none. The caller supplies the series at any point; the module kno
 |---|---|
 | `table::SeriesSource` | the caller's F functions: their coefficients about any point, and the point up to which they hold (the end of the source's own piece) |
 | `table::Table::build`, `Opts` | the table of a path (either direction): each step is `fraction` of the width at which every stored series passes `t_k <= tail S + atol` for its last `last` orders, at most the source's piece, the path's end or `hmax` |
-| `Table::shifted`, `find`, `headroom` | the jets of a function about any point of the path, shifted from the step that holds it by `x0 - start` formed in the lane (exact in `DD`, `QD` and `OD`, rounded in `f64` where the two points are not within a factor of 2 of each other); which step holds a point; the width left from a point |
+| `table::SeriesSource::series_scaled` | optional: the same coefficients times `2^(q k)`, for a source whose coefficients leave `f64`'s range near a pole; the table asks for it where `series` is not finite, lowering `q` until they are, and stores `q` per step |
+| `Table::shifted`, `find`, `headroom` | the jets of a function about any point of the path, shifted from the step that holds it by `x0 - start` formed in the lane (exact in `DD`, `QD` and `OD`, rounded in `f64` where the two points are not within a factor of 2 of each other); which step holds a point; the width left from a point; `shifted` panics on a scaled step whose unscaled coefficients overflow |
+| `Table::shifted_scaled`, `scale` | the jets of a scaled step in its scaled variable `t 2^-q`, and the `q` of a step |
 | `Table::bounds`, `width`, `series`, `map` | a step's ends and width, its stored coefficients, and the table in another scalar (built in `DD`, used in `f64`) |
 | `table::shift`, `TableJets` | the polynomial shift; the table as a `plane::JetSource` (function e is entry e of J) |
 
 The terms of the test are formed from a mantissa and a power of two and the step points from IEEE operations, so they are the same
-bits on every backend. Three limits are documented in the module: the test sees only the last `last` orders (a function with a
-symmetry of period p about a step start needs `last` > p; the default is 4), a table cannot approach a singularity closer than
-the distance at which its last coefficient leaves `f64`'s range (`NotFinite`; `Stall` where a step stops moving x first), and
-a consumer of `Table::shifted` has to keep its steps within `Table::headroom` (without that, `fraction` has to leave room for its
+bits on every backend. Six limits are documented in the module. The test sees only the last `last` orders (a function with a
+symmetry of period p about a step start needs `last` > p; the default is 4). A source without `series_scaled` cannot approach a
+pole closer than the distance at which its last coefficient leaves `f64`'s range, `f64::MAX^(-1/nb)` times the function's scale:
+5.3e-11 at nb 30 and 7.3e-6 at nb 60 by the formula, 5.27e-11 and 7.13e-6 measured on `1/(x - 5)` (`NotFinite`; `Stall` where a
+step stops moving x first). A source with it is retried in a scaled variable and reaches `Stall` 10 (`f64`) to 15 (`DD`, `QD`)
+ulps below the pole. A plane over a scaled step panics, since `TableJets` reads `Table::shifted` and a plane stepper has no scaled
+variable. The stored coefficients underflow too: where `d^-(k+1)` underflows to zero (a pole far from the path, a function of tiny
+scale) the rule sees no tail and the table takes the cap step, silently. A consumer of `Table::shifted` has to keep its steps
+within `Table::headroom` (without that, `fraction` has to leave room for its
 longest step: a plane stepper at tol 100 eps without a cap passes at the default 0.3 and fails its volume check at 0.7 in
 double-double). `TableJets` does it for the plane: `JetSource::limit` returns the room left in the width and `Plane::advance` cuts
 each step to it.

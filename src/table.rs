@@ -68,6 +68,10 @@
 //! ([`Table::series`]). [`Table::shifted_scaled`] shifts them in the scaled variable; [`Table::shifted`] would have to
 //! unscale them, and panics where that overflows.
 //!
+//! The step points and widths are the plain table's bit for bit. A stored part whose scaled value is below `f64`'s normal
+//! range is not: the subnormal spacing rounds it, and the lane's renormalization can carry that into the part above, so
+//! the scaled series equals the plain one times `2^(q k)` there to within 2^-1070 in value, not in bits.
+//!
 //! # Limits
 //!
 //! * **A singularity on or near the path, for a source without `series_scaled`.** A pole at distance d gives
