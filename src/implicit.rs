@@ -22,7 +22,8 @@
 //! seen, and one closer than `1 / (step_samples + 1)` of the step may not be. The default is 0, so a step across two zeros
 //! reports none.
 //!
-//! Near a double root of N in y'' use [`Branch::Project`]; `Conserve` turns the crossing into an avoided one (see [`Branch`]).
+//! Near a double root of N in y'' use [`Branch::Project`], or [`Branch::Auto`] to take `Conserve`'s steps away from it;
+//! `Conserve` turns the crossing into an avoided one (see [`Branch`]).
 //!
 //! The scalar is [`Scalar`]: `f64`, double-, quad- and octo-double, and a field of any lane (`Fl<T, 1>`, with duals).
 //! A walk ([`Walker`]) plans each step by multishoot's rule ([`Plan`], [`crate::taylor::step_from_norms`]) on the largest
@@ -682,13 +683,41 @@ impl<T: Scalar> Recursion<T> {
 /// `z = sqrt(x^2 + eps)`, which does not cross zero): it promises neither a zero of N nor a crossing. Where the start
 /// is on the branch to roundoff (N small against `A0`) and `|A0|` stays away from 0, both give the branch to roundoff;
 /// `Conserve` is then the cheaper (no evaluation of N per step) and its drift of N is bounded by the roundoff of the
-/// steps (`WalkOut::n_rel_max`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// steps (`WalkOut::n_rel_max`). `Auto` is `Conserve` there and `Project` where a step approaches a zero of A0.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Branch {
     /// one Newton correction of y'': `y'' -= N / A0` at the values of the state
     Project,
     /// none: the recursion keeps N constant along the flow
     Conserve,
+    /// `Conserve`, except at a step start where the step approaches a zero of A0: with `hs` the planned step in the
+    /// step variable, A0's series in the step `a0 + a1 s + a2 s^2` has a real root `s_r` ahead with
+    /// `0 < dir s_r <= reach hs` (`dir` is the walk's direction). There y'' is corrected once, as `Project` does, and
+    /// the series is formed again from the corrected state. `reach` is in planned steps, so the rule has no scale of N,
+    /// of x or of the number type in it.
+    ///
+    /// A level `N = eps` of a double root splits it into an avoided crossing whose singular pair of the branch lies
+    /// next to the crossing: the series radius is about the distance to it, and a `Conserve` step stops short of the
+    /// crossing, then every step shortens (see above). Once N is corrected to about eps squared the singular part of
+    /// the series is below the tolerance and the planner takes the whole step across. That has to happen at the start
+    /// of the step before, when |A0| is still far from 0, which is why the rule looks ahead along A0's series and not
+    /// at |A0|. [`Branch::AUTO`] has `reach` 4. `reach = 0` is `Conserve`, bit for bit. A `reach` that is NaN or
+    /// negative panics in [`Walker::new`].
+    ///
+    /// A start that is formed again costs a second Taylor recursion, so a step that triggers costs about two `Project`
+    /// steps and any other a `Conserve` step ([`WalkOut::corrections`] counts the triggers). There is no hysteresis:
+    /// either mode is valid at any A0. A start whose A0 is exactly 0 is [`Stop::ZeroPivot`], as under every mode.
+    /// The direction is that of the last [`Walker::run`] or [`Walker::advance`] (forward until the first of them).
+    Auto { reach: f64 },
+}
+
+impl Branch {
+    /// the `reach` of [`Branch::AUTO`], in planned steps
+    pub const AUTO_REACH: f64 = 4.0;
+    /// `Auto` with `reach` [`Branch::AUTO_REACH`]
+    pub const AUTO: Branch = Branch::Auto {
+        reach: Branch::AUTO_REACH,
+    };
 }
 
 /// What the step planner compares with the tolerance
@@ -818,6 +847,9 @@ pub struct WalkOut<T> {
     pub n_rel_max: f64,
     /// the same before the correction
     pub n_rel_pre_max: f64,
+    /// the step starts at which `form` corrected y'' (every one under `Project`, none under `Conserve`; a start formed
+    /// twice counts twice)
+    pub corrections: usize,
 }
 
 /// The step before: what a crossing's location needs
@@ -865,6 +897,9 @@ pub struct Walker<'a, T: Real, S: Coefficients<T>> {
     zero: Option<Zero<T>>,
     n_rel_max: f64,
     n_rel_pre_max: f64,
+    corrections: usize,
+    /// the direction of the walk, 1 or -1
+    dir: f64,
     #[cfg(feature = "mutate")]
     control: ImplicitControl,
 }
@@ -914,13 +949,16 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     /// A walk from `x0` with the state `y0`. The first step's scale is the power of two at or below |x0| (1 below 1).
     ///
     /// # Panics
-    /// order below 2, tolerance or `h_scale` not positive.
+    /// order below 2, tolerance or `h_scale` not positive, or a [`Branch::Auto`] `reach` that is NaN or negative.
     pub fn new(src: &'a S, x0: f64, y0: [T; 3], opts: WalkOpts) -> Self {
         assert!(opts.plan.kt >= 2, "Walker::new: order {} < 2", opts.plan.kt);
         assert!(
             opts.plan.tol > 0.0 && opts.h_scale > 0.0,
             "Walker::new: tol and h_scale must be positive"
         );
+        if let Branch::Auto { reach } = opts.branch {
+            assert!(reach >= 0.0, "Walker::new: Auto reach {reach} is negative or NaN");
+        }
         let pat = src.pattern();
         let rec = Recursion::new(&pat, opts.plan.kt);
         let jets = Jets::new(pat.len(), opts.plan.kt);
@@ -946,6 +984,8 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             zero: None,
             n_rel_max: 0.0,
             n_rel_pre_max: 0.0,
+            corrections: 0,
+            dir: 1.0,
             #[cfg(feature = "mutate")]
             control: ImplicitControl::None,
         }
@@ -1024,26 +1064,44 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         if !self.first {
             self.n_rel_pre_max = self.n_rel_pre_max.max(n_pre);
         }
+        let nonzero = a0v.to_f64() != 0.0;
         let mut y = self.y;
-        if self.opts.branch == Branch::Project && a0v.to_f64() != 0.0 {
+        let mut corrected = self.opts.branch == Branch::Project && nonzero;
+        if corrected {
             y[2] = y[2] - nv / a0v;
-        }
-        if !self.first {
-            let n_post = match self.opts.branch {
-                Branch::Project => {
-                    let (nv2, sm2, _) = self.eval(&y);
-                    if sm2 == 0.0 {
-                        0.0
-                    } else {
-                        nv2.to_f64().abs() / sm2
-                    }
-                }
-                Branch::Conserve => n_pre,
-            };
-            self.n_rel_max = self.n_rel_max.max(n_post);
         }
         self.y = y;
         self.rec.form(&self.jets, self.l, y);
+        if let Branch::Auto { reach } = self.opts.branch {
+            #[cfg(feature = "mutate")]
+            let stale = self.control == ImplicitControl::AutoNoReform;
+            #[cfg(not(feature = "mutate"))]
+            let stale = false;
+            if nonzero && self.approaches_zero(reach) {
+                y[2] = y[2] - nv / a0v;
+                corrected = true;
+                self.y = y;
+                if !stale {
+                    self.rec.form(&self.jets, self.l, y);
+                }
+            }
+        }
+        if corrected {
+            self.corrections += 1;
+        }
+        if !self.first {
+            let n_post = if corrected {
+                let (nv2, sm2, _) = self.eval(&y);
+                if sm2 == 0.0 {
+                    0.0
+                } else {
+                    nv2.to_f64().abs() / sm2
+                }
+            } else {
+                n_pre
+            };
+            self.n_rel_max = self.n_rel_max.max(n_post);
+        }
         let a0 = self.rec.series.a0;
         let a0h = a0.to_f64();
         #[cfg(feature = "mutate")]
@@ -1090,6 +1148,41 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
         }
         self.ready = true;
         Ok(&self.rec.series)
+    }
+
+    /// Whether the step about to be taken (the series just formed, planned by [`Walker::planned`]) approaches a zero of
+    /// A0: the quadratic `a0 + a1 s + a2 s^2` of A0's series in the step has a real root `s_r` ahead with
+    /// `0 < dir s_r <= reach hs`, `hs` the planned step in `s`. The coefficients are divided by the largest, which the
+    /// roots do not see, so that `a1^2` neither overflows nor flushes. No real root, a coefficient that is not finite,
+    /// or a planned step that is not a positive finite number: no.
+    fn approaches_zero(&self, reach: f64) -> bool {
+        let a = self.rec.a0_series(2);
+        let big = a.iter().map(|v| v.to_f64().abs()).fold(0.0f64, f64::max);
+        #[cfg(feature = "mutate")]
+        let big = if self.control == ImplicitControl::AutoRawQuad {
+            1.0
+        } else {
+            big
+        };
+        let hs = self.planned() / self.l;
+        if !(big.is_finite() && big > 0.0 && hs.is_finite() && hs > 0.0) {
+            return false;
+        }
+        let (a0, a1, a2) = (a[0].to_f64() / big, a[1].to_f64() / big, a[2].to_f64() / big);
+        let lim = reach * hs;
+        let ahead = |r: f64| {
+            let d = r * self.dir;
+            d > 0.0 && d <= lim
+        };
+        if a2 == 0.0 {
+            return a1 != 0.0 && ahead(-a0 / a1);
+        }
+        let disc = a1 * a1 - 4.0 * a2 * a0;
+        if disc.is_nan() || disc < 0.0 {
+            return false;
+        }
+        let q = -0.5 * (a1 + if a1 < 0.0 { -disc.sqrt() } else { disc.sqrt() });
+        ahead(q / a2) || (q != 0.0 && ahead(a0 / q))
     }
 
     /// The crossings of the step before, if A0 (of sign `sg` here) changed sign in it: located and recorded once per step
@@ -1544,6 +1637,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             return Err(Stop::NonFinite);
         }
         let dir = if target > self.x { 1.0 } else { -1.0 };
+        self.dir = dir;
         let rest = (target - self.x) * dir;
         let mut h = h;
         if h >= rest {
@@ -1597,6 +1691,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
     pub fn run(&mut self, x1: f64, cps: &[f64]) -> WalkOut<T> {
         let x0 = self.x;
         let dir = if x1 > x0 { 1.0 } else { -1.0 };
+        self.dir = dir;
         let mut targets: Vec<f64> = cps
             .iter()
             .copied()
@@ -1663,6 +1758,7 @@ impl<'a, T: Real, S: Coefficients<T>> Walker<'a, T, S> {
             },
             n_rel_max: self.n_rel_max,
             n_rel_pre_max: self.n_rel_pre_max,
+            corrections: self.corrections,
         }
     }
 }

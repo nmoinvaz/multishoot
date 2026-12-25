@@ -122,7 +122,7 @@ and, at each step's start, the Taylor coefficients of every A_g (`Coefficients`)
 | `implicit::Scalar`, `Real` | the numbers: `f64`, `DD`, `QD`, `OD`, and `Fl<T, 1>` of any lane (duals and jets included) |
 | `implicit::Recursion` | the Taylor series of one step: order k of N set to zero and solved for `y''_k`, one division by `A0 = dN/dy''` per step |
 | `implicit::Walker`, `WalkOpts`, `WalkOut` | a walk by the planner's rule (`taylor::step_from_norms`) with checkpoints, `form`, `planned` and `advance` for a caller that watches each step |
-| `implicit::Branch` | `Project`: one Newton correction of y'' at each step's start; `Conserve`: none, N stays at its start value |
+| `implicit::Branch` | `Project`: one Newton correction of y'' at each step's start; `Conserve`: none, N stays at its start value; `Auto { reach }`: `Conserve`, with `Project`'s correction at a step that approaches a zero of `A0` (`Branch::AUTO`: `reach` 4 planned steps) |
 | `Stop::ZeroPivot`, `Stop::Pivot`, `WalkOut::zero`, `WalkOut::crossings` | where `A0` vanishes: a step that starts at `A0 = 0`, one that starts with `\|A0\| <= pivot_abs` and the estimate of the zero, when there is one, the sign changes of `A0` between step starts and at the interior points of a step that the walk steps over (crossings, each placed at the zero of `A0`'s series in the step when that series brackets one) |
 | `implicit::taylor_shift` | the jet of a polynomial in x about x0 in the scalar's precision |
 
@@ -144,7 +144,7 @@ with an estimate of the zero, `x* = x - beta A0 / A0'` with
 `beta` is not a positive normal number, or where the zero is not a finite coordinate; the estimate does not depend on the range
 of `a0 / a1` or of the step's scale, and is right to the lane's precision or absent.
 
-Near a double root of N in y'' use `Project`. `Conserve` keeps N at its start value, a rounding eps and not 0, and for
+Near a double root of N in y'' use `Project` or `Auto`. `Conserve` keeps N at its start value, a rounding eps and not 0, and for
 N = eps a double root is two roots: the crossing becomes an avoided crossing, the Taylor series about a point at
 distance d has radius about d, the steps shrink toward it, and the walk ends with `Stop::Tiny` or follows the other
 branch. `Project` makes one Newton correction of y'' at each step's start, which reduces the residual of N when the
@@ -154,6 +154,15 @@ roundoff too, can give an avoided crossing: for `N = z^2 - x^2` the level `N = e
 `z = sqrt(x^2 + eps)`, which does not cross zero. `Project` promises neither a zero of N nor a crossing. Where the start
 is on the branch to roundoff (N small against `A0`) and `A0` stays away from 0, the two agree to roundoff and `Conserve`
 costs less.
+
+`Branch::Auto { reach }` is `Conserve` except at a step start where `A0`'s series in the planned step has a real zero ahead
+within `reach` planned steps (the roots of `a0 + a1 s + a2 s^2`). There it corrects y'' once, as `Project` does, and forms
+the series again, so a step that triggers costs about two `Project` steps and the others a `Conserve` step
+(`WalkOut::corrections` counts the triggers). The correction has to come before the step that would reach the zero, when
+`|A0|` is still far from 0: a `Conserve` step from there stops short of the crossing and the next ones shrink to `Stop::Tiny`,
+and a rule on `|A0|` alone acts too late. `reach = 0` is `Conserve` and `Branch::AUTO` has `reach` 4; neither depends on the
+scale of N, of x or of the number type. `Auto` is no better than `Conserve` where N's terms shrink faster than the conserved
+residual (a branch that decays by many orders of magnitude): there use `Project`.
 
 The coefficients of a series are accurate to about eps times the series' size, not to eps each: the relative error of
 `c_k` grows about threefold per order (order k of N is a cancelling convolution), and what a step uses, `sum |dc_k| h^k`,

@@ -217,6 +217,12 @@ pub enum ImplicitControl {
     LastSign,
     /// a pivot that is not finite at the end of a `run` read for its sign
     NoFiniteEnd,
+    /// `Branch::Auto`'s correction applied to the state and the series not formed again: the walk keeps the uncorrected
+    /// series
+    AutoNoReform,
+    /// the quadratic of A0 that `Branch::Auto` looks along formed from the coefficients as they are, not scaled by the
+    /// largest: `a1^2` overflows or flushes where A0 is about 2^500 or 2^-540
+    AutoRawQuad,
 }
 
 /// A deliberate error of the series about a sonic point ([`crate::sonic::sonic_series_with`])
