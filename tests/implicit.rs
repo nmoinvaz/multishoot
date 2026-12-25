@@ -2870,7 +2870,9 @@ mod controls {
             | ImplicitControl::NoStepCrossings
             | ImplicitControl::BackwardBracket
             | ImplicitControl::LastSign
-            | ImplicitControl::NoFiniteEnd => [false; 6],
+            | ImplicitControl::NoFiniteEnd
+            | ImplicitControl::AutoNoReform
+            | ImplicitControl::AutoRawQuad => [false; 6],
         }
     }
 
