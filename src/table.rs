@@ -580,6 +580,7 @@ impl<T: Real> Table<T> {
             if opts.control == TableControl::NoStepScale {
                 split = false;
             }
+            #[allow(unused_mut)]
             let mut h = if split {
                 let (m, e) = frexp2(fraction);
                 scale2(w_s * (m / 2.0), i64::from(e) + 1 + qw).min(limit)
