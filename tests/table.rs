@@ -2264,7 +2264,10 @@ fn scaled_c1<T: Lane>(got: &[T], x0: f64, q: i32, w: f64) -> f64 {
 /// panics.
 fn t2a_check<T: Lane, W: Lane>(o: &Opts) -> Result<(), String> {
     let (r, _) = pg_from::<T>(0.0, 5.0 - 2e-14, o);
-    let tab = r.map_err(|e| format!("build: {e}"))?;
+    #[allow(unused_mut)]
+    let mut tab = r.map_err(|e| format!("build: {e}"))?;
+    #[cfg(feature = "mutate")]
+    tab.set_control(o.control);
     for x0 in [5.0 - 1e-12, 5.0 - 3e-14] {
         let i = tab.find(x0).ok_or(format!("{x0} is outside the table"))?;
         let mut out = vec![T::zero(); T::NB];
@@ -2309,7 +2312,10 @@ fn t2a_scaled_lookup_qd() {
 /// reported, not repaired: no margin rung is added and no bar loosened.
 fn t2b_check<T: Lane, W: Lane>(xa: f64, rung: i32, o: &Opts) -> Result<(), String> {
     let (r, spy) = pg_from::<T>(xa, 10.0, o);
-    let tab = r.map_err(|e| format!("build: {e}"))?;
+    #[allow(unused_mut)]
+    let mut tab = r.map_err(|e| format!("build: {e}"))?;
+    #[cfg(feature = "mutate")]
+    tab.set_control(o.control);
     let q = tab.scale(0);
     println!(
         "T2b {}: xa = 5 + {:.4e}, rungs tried {:?}, accepted {q}, step 0 is {:.3e} long",
@@ -2471,6 +2477,23 @@ fn recorded<T: Lane>(case: &Case) -> u64 {
     DIGESTS.iter().find(|r| r.0 == case.name && r.1 == T::NAME).unwrap().2
 }
 
+/// whether the parts `got` equal `want` in value to within 2^-1070 (16 of f64's smallest steps), false for a NaN
+fn underflow_matches(got: &[f64], want: &[f64]) -> bool {
+    let diff: f64 = got.iter().zip(want).map(|(x, w)| x - w).sum();
+    diff.abs() <= 16.0 * f64::from_bits(1)
+}
+
+/// The comparison of T3b for a coefficient with a subnormal part, on planted parts: parts equal and parts 2^-1073 apart
+/// match, parts 2^-1060 apart and a NaN do not
+#[test]
+fn the_underflow_comparison_can_fail() {
+    let want = [f64::from_bits(1 << 20), f64::from_bits(5)];
+    assert!(underflow_matches(&want, &want));
+    assert!(underflow_matches(&[want[0], f64::from_bits(5 + 2)], &want));
+    assert!(!underflow_matches(&[want[0], f64::from_bits(5 + (1 << 14))], &want));
+    assert!(!underflow_matches(&[f64::NAN, want[1]], &want));
+}
+
 /// **T3b, covariance through the new code.** The always-scaled wrapper on a planted case, built with `o`: step points and
 /// widths equal the plain table's bit for bit, and every stored part equal to the plain part times `2^(q k)` with `q` the
 /// step's `Table::scale`, bit for bit where every part's product is a normal f64 or zero and, where one is not (the lane's
@@ -2506,8 +2529,7 @@ fn t3b_check<T: Lane>(case: &Case, o: &Opts) -> Result<usize, String> {
                     .zip(&want)
                     .any(|(&x, w)| x != 0.0 && w.abs() < f64::MIN_POSITIVE)
                 {
-                    let diff: f64 = a.parts().iter().zip(&want).map(|(x, w)| x - w).sum();
-                    if diff.abs() > 16.0 * f64::from_bits(1) {
+                    if !underflow_matches(&a.parts(), &want) {
                         return Err(format!(
                             "step {i}, function {f}, c_{k}: {:?} against {want:?}",
                             a.parts()
@@ -2821,4 +2843,100 @@ fn lookups_on_a_plain_step_return() {
         coefficient_error::<DD, QD>(&out, x0, 0)
     );
     assert!(e <= bar::<DD>(), "C1 {e:e}");
+}
+
+/// the options of lane `T` with the library's control `ctl`
+#[cfg(feature = "mutate")]
+fn broken<T: Lane>(ctl: TableControl) -> Opts {
+    let mut o = lane_opts::<T>();
+    o.control = ctl;
+    o
+}
+
+/// Prints whether a control's run of a check fired (the check returned an error) and records it in `wrong` where that
+/// differs from `declared`
+#[cfg(feature = "mutate")]
+fn fired(what: &str, ran: Result<(), String>, declared: bool, wrong: &mut Vec<String>) {
+    match &ran {
+        Ok(()) => println!("control {what}: silent"),
+        Err(m) => println!("control {what}: fires ({m})"),
+    }
+    if ran.is_err() != declared {
+        wrong.push(format!("{what}: fires {}, declared {declared}", ran.is_err()));
+    }
+}
+
+/// `NoExponent` fires T1 in dd and qd (f64 never retries, so it is silent there) and T5 in dd and qd
+#[cfg(feature = "mutate")]
+#[test]
+fn control_no_exponent() {
+    let c = TableControl::NoExponent;
+    let mut wrong = vec![];
+    fired("NoExponent T1 f64", t1_check::<f64>(&broken::<f64>(c)), false, &mut wrong);
+    fired("NoExponent T1 dd", t1_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
+    fired("NoExponent T1 qd", t1_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
+    fired("NoExponent T5 dd", t5_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
+    fired("NoExponent T5 qd", t5_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `ShiftNoExponent` fires T2a in dd and qd and T2b in qd; T2b in dd has the start of its one-ulp step as its only
+/// point, where the shift is 0 either way
+#[cfg(feature = "mutate")]
+#[test]
+fn control_shift_no_exponent() {
+    let c = TableControl::ShiftNoExponent;
+    let mut wrong = vec![];
+    fired("ShiftNoExponent T2a dd", t2a_check::<DD, QD>(&broken::<DD>(c)), true, &mut wrong);
+    fired("ShiftNoExponent T2a qd", t2a_check::<QD, OD>(&broken::<QD>(c)), true, &mut wrong);
+    let dd = t2b_check::<DD, QD>(t2b_dd_start(), -15, &broken::<DD>(c));
+    fired("ShiftNoExponent T2b dd", dd, false, &mut wrong);
+    let qd = t2b_check::<QD, OD>(t2b_qd_start(), -14, &broken::<QD>(c));
+    fired("ShiftNoExponent T2b qd", qd, true, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `CapUnscaled` on T3b's always-scaled wrapper fires in every cell of the lane: a step of `q < 0` is capped too soon and a
+/// cap-bound step of `q > 0` too late
+#[cfg(feature = "mutate")]
+fn cap_unscaled<T: Lane>() {
+    let mut wrong = vec![];
+    for case in cells::<T>() {
+        let mut o = opts_for::<T>(&case, 4, Ctl::None);
+        o.control = TableControl::CapUnscaled;
+        let ran = t3b_check::<T>(&case, &o).map(|_| ());
+        fired(&format!("CapUnscaled T3b {} {}", case.name, T::NAME), ran, true, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_cap_unscaled_f64() {
+    cap_unscaled::<f64>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_cap_unscaled_dd() {
+    cap_unscaled::<DD>();
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_cap_unscaled_qd() {
+    cap_unscaled::<QD>();
+}
+
+/// `NoLadder` makes T6 and T6b return `NotFinite` in dd and qd
+#[cfg(feature = "mutate")]
+#[test]
+fn control_no_ladder() {
+    let c = TableControl::NoLadder;
+    let mut wrong = vec![];
+    fired("NoLadder T6 dd", t6_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
+    fired("NoLadder T6 qd", t6_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
+    fired("NoLadder T6b dd", t6b_check::<DD>(&broken::<DD>(c)), true, &mut wrong);
+    fired("NoLadder T6b qd", t6b_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
