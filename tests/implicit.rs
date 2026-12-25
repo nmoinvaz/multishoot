@@ -3302,8 +3302,13 @@ fn auto_digests_lane<T: TestReal>() {
     assert_eq!(auto, auto_pin::<T>(), "{}: Auto digests {auto:x?}", T::NAME);
 }
 
+/// the bit patterns of the parts of `v`, so that a comparison sees the sign of a zero
+fn part_bits<T: TestReal>(v: T) -> impl Iterator<Item = u64> {
+    parts(v).into_iter().map(f64::to_bits)
+}
+
 /// the K-B walk of `eq` (every coefficient of N scaled): end state parts, steps, crossings' parts, corrections
-fn kb_bits<T: TestReal, S: Coefficients<T>>(eq: &S, mode: Branch, ctl: Ctl) -> Vec<f64> {
+fn kb_bits<T: TestReal, S: Coefficients<T>>(eq: &S, mode: Branch, ctl: Ctl) -> Vec<u64> {
     let mut w = Walker::<T, _>::new(eq, 0.0, exact::<T>(Br::KB, T::zero()), opts::<T>(mode, 0.3));
     #[cfg(feature = "mutate")]
     if let Ctl::Lib(c) = ctl {
@@ -3313,12 +3318,12 @@ fn kb_bits<T: TestReal, S: Coefficients<T>>(eq: &S, mode: Branch, ctl: Ctl) -> V
     let out = w.run(3.0, &CPS);
     let mut v = Vec::new();
     for y in out.y {
-        v.extend(parts(y));
+        v.extend(part_bits(y));
     }
     for k in &out.crossings {
-        v.extend(parts(k.x));
+        v.extend(part_bits(k.x));
     }
-    v.extend([out.steps as f64, out.corrections as f64, out.stop as u8 as f64]);
+    v.extend([out.steps as u64, out.corrections as u64, out.stop as u8 as u64]);
     v
 }
 
@@ -3340,7 +3345,7 @@ const SCALES: [i32; 4] = [-540, -100, 100, 520];
 fn auto_scale_lane<T: TestReal>() {
     let eq = PolyEq::k();
     let base = kb_bits::<T, _>(&eq, Branch::AUTO, Ctl::None);
-    assert!(base[base.len() - 2] > 0.0, "{}: Auto corrects nowhere on K-B", T::NAME);
+    assert!(base[base.len() - 2] > 0, "{}: Auto corrects nowhere on K-B", T::NAME);
     for e in SCALES {
         let v = kb_bits::<T, _>(&scaled(&eq, e), Branch::AUTO, Ctl::None);
         println!(
@@ -3457,15 +3462,26 @@ fn same_bits<T: TestReal>(a: &WalkOut<T>, b: &WalkOut<T>) -> bool {
     let bits = |o: &WalkOut<T>| {
         let mut v = Vec::new();
         for y in o.y {
-            v.extend(parts(y));
+            v.extend(part_bits(y));
         }
         for k in &o.crossings {
-            v.extend(parts(k.x));
+            v.extend(part_bits(k.x));
         }
-        v.extend([o.steps as f64, o.stop as u8 as f64]);
+        v.extend([o.steps as u64, o.stop as u8 as u64]);
         v
     };
     bits(a) == bits(b)
+}
+
+/// Control of the bitwise comparisons of rule S and `same_bits`: values that differ only in the sign of a zero compare
+/// equal as numbers and differ as bits
+#[test]
+fn part_bits_see_the_sign_of_a_zero() {
+    assert_eq!(parts(0.0f64), parts(-0.0f64));
+    assert_ne!(
+        part_bits(0.0f64).collect::<Vec<_>>(),
+        part_bits(-0.0f64).collect::<Vec<_>>()
+    );
 }
 
 fn auto_open_lane<T: TestReal>() {
