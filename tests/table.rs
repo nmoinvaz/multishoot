@@ -3175,10 +3175,7 @@ fn t10_check(o: &Opts) -> Result<(), String> {
         first / step,
         longest / step
     );
-    if !(16..=17).contains(&t.steps())
-        || ((first - step) / step).abs() > 1e-9
-        || longest > step * (1.0 + 1e-9)
-    {
+    if !(16..=17).contains(&t.steps()) || ((first - step) / step).abs() > 1e-9 || longest > step * (1.0 + 1e-9) {
         return Err(format!("{} steps, first {first:e}, longest {longest:e}", t.steps()));
     }
     Ok(())
