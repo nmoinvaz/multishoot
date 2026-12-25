@@ -2997,7 +2997,11 @@ fn t8_check(o: &Opts) -> Result<(), String> {
         Table::<f64>::build(&Steep, 0.0, p2(-100), &o)
     };
     let mid = run(0.3, &o).map_err(|e| format!("fraction 0.3: {e:?}"))?;
-    println!("T8 f64: fraction 0.3: {}, step 0 {:?}", outcome(&Ok(mid.clone())), mid.bounds(0));
+    println!(
+        "T8 f64: fraction 0.3: {}, step 0 {:?}",
+        outcome(&Ok(mid.clone())),
+        mid.bounds(0)
+    );
     if mid.steps() != 1 || mid.bounds(0) != want {
         return Err(format!("fraction 0.3 is not one step {want:?}"));
     }
@@ -3033,12 +3037,7 @@ impl SeriesSource<f64> for Edge {
     }
     fn series_scaled(&self, _: f64, dir: f64, _: usize, q: i32, out: &mut [f64]) -> Option<f64> {
         let q = i64::from(q);
-        out.copy_from_slice(&[
-            0.0,
-            -times_pow2(f64::MAX, q + 1),
-            times_pow2(f64::MAX, 2 * q + 2),
-            0.0,
-        ]);
+        out.copy_from_slice(&[0.0, -times_pow2(f64::MAX, q + 1), times_pow2(f64::MAX, 2 * q + 2), 0.0]);
         Some(dir * f64::INFINITY)
     }
 }
@@ -3055,12 +3054,19 @@ fn t9_check(tab: &Table<f64>) -> Result<(), String> {
     let near = |v: f64| v.is_finite() && ((v - want) / want).abs() <= 1e-15;
     let mut out = [0.0; 4];
     let q = tab.shifted_scaled(0.75, 0, 1, &mut out);
-    println!("T9 f64: shifted_scaled one order: q {q}, out0/M {:e}", out[0] / f64::MAX);
+    println!(
+        "T9 f64: shifted_scaled one order: q {q}, out0/M {:e}",
+        out[0] / f64::MAX
+    );
     if q != -1 || !near(out[0]) {
         return Err(format!("one order: q {q}, out0 {:e}", out[0]));
     }
     tab.shifted_scaled(0.75, 0, 2, &mut out);
-    println!("T9 f64: shifted_scaled two orders: out0/M {:e}, out1 {:e}", out[0] / f64::MAX, out[1]);
+    println!(
+        "T9 f64: shifted_scaled two orders: out0/M {:e}, out1 {:e}",
+        out[0] / f64::MAX,
+        out[1]
+    );
     if !near(out[0]) || out[1] != f64::INFINITY {
         return Err(format!("two orders: out0 {:e}, out1 {:e}", out[0], out[1]));
     }
