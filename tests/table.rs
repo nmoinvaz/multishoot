@@ -2960,3 +2960,171 @@ fn control_no_ladder() {
     fired("NoLadder T6b qd", t6b_check::<QD>(&broken::<QD>(c)), true, &mut wrong);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `2^1100 x`: its plain series has an infinity at order 1, and its scaled one is finite from `q` = -77 down. The
+/// series is exact at order 1, so nothing but the path bounds a step
+struct Steep;
+
+impl SeriesSource<f64> for Steep {
+    fn functions(&self) -> usize {
+        1
+    }
+    fn series(&self, x0: f64, dir: f64, _: usize, out: &mut [f64]) -> f64 {
+        out.fill(0.0);
+        out[0] = times_pow2(x0, 1100);
+        out[1] = times_pow2(1.0, 1100);
+        dir * f64::INFINITY
+    }
+    fn series_scaled(&self, x0: f64, dir: f64, _: usize, q: i32, out: &mut [f64]) -> Option<f64> {
+        out.fill(0.0);
+        out[0] = times_pow2(x0, 1100);
+        out[1] = times_pow2(1.0, 1100 + i64::from(q));
+        Some(dir * f64::INFINITY)
+    }
+}
+
+/// **T8, a cap past the scaled variable's range.** `Steep` on [0, 2^-100], nb 3, `last` 1, with `fraction` 2^-1074: the
+/// cap `limit / fraction` is 2^974, and 2^1074 in the variable of the first rung (`q` = -100), which is not an `f64`.
+/// The series is exact at order 1, so the rule passes at every `h` and the step is the limit. Passes iff the table is
+/// `Ok` with one step from 0 to 2^-100, the same step as at `fraction` 0.3, where the scaled cap is in range.
+fn t8_check(o: &Opts) -> Result<(), String> {
+    let mut o = o.clone();
+    o.last = 1;
+    let want = (0.0, p2(-100));
+    let run = |fraction: f64, o: &Opts| {
+        let mut o = o.clone();
+        o.fraction = fraction;
+        Table::<f64>::build(&Steep, 0.0, p2(-100), &o)
+    };
+    let mid = run(0.3, &o).map_err(|e| format!("fraction 0.3: {e:?}"))?;
+    println!("T8 f64: fraction 0.3: {}, step 0 {:?}", outcome(&Ok(mid.clone())), mid.bounds(0));
+    if mid.steps() != 1 || mid.bounds(0) != want {
+        return Err(format!("fraction 0.3 is not one step {want:?}"));
+    }
+    let r = run(f64::from_bits(1), &o);
+    println!("T8 f64: fraction 2^-1074: {}", outcome(&r));
+    match r {
+        Ok(t) if t.steps() == 1 && t.bounds(0) == want => {
+            println!("T8 f64: scale {}", t.scale(0));
+            Ok(())
+        }
+        Ok(t) => Err(format!("{} steps, the first {:?}", t.steps(), t.bounds(0))),
+        Err(e) => Err(format!("{e:?}")),
+    }
+}
+
+#[test]
+fn t8_a_cap_past_the_scaled_range() {
+    t8_check(&Opts::new(3, 1e-13)).unwrap();
+}
+
+/// `M (4 x^2 - 2 x)`, `M` = `f64::MAX`: its plain series has infinities at orders 1 and 2, and at `q` = -1 the scaled
+/// one is `-M t + M t^2`, finite. The shift by 0.75 (1.5 in the scaled variable) gives `M (4 * 0.5625 - 1.5)` = 0.75 `M`,
+/// and its first Horner step forms `1.5 M`
+struct Edge;
+
+impl SeriesSource<f64> for Edge {
+    fn functions(&self) -> usize {
+        1
+    }
+    fn series(&self, _: f64, dir: f64, _: usize, out: &mut [f64]) -> f64 {
+        out.copy_from_slice(&[0.0, f64::NEG_INFINITY, f64::INFINITY, 0.0]);
+        dir * f64::INFINITY
+    }
+    fn series_scaled(&self, _: f64, dir: f64, _: usize, q: i32, out: &mut [f64]) -> Option<f64> {
+        let q = i64::from(q);
+        out.copy_from_slice(&[
+            0.0,
+            -times_pow2(f64::MAX, q + 1),
+            times_pow2(f64::MAX, 2 * q + 2),
+            0.0,
+        ]);
+        Some(dir * f64::INFINITY)
+    }
+}
+
+/// **T9, a shift whose products overflow where its result does not.** `Edge` on [0, 0.875] (one step, `q` = -1), nb 4:
+/// `shifted_scaled` at 0.75 for one order passes iff the result is within 1e-15 of 0.75 `M` (relative), and for two
+/// orders iff order 0 is that and order 1, whose value `2 M` is beyond `f64`, is infinite. `shifted` of one order is the
+/// same 0.75 `M`: order 0 is not rescaled by `q`
+fn t9_check(tab: &Table<f64>) -> Result<(), String> {
+    if tab.steps() != 1 || tab.scale(0) != -1 {
+        return Err(format!("{} steps, scale {}", tab.steps(), tab.scale(0)));
+    }
+    let want = 0.5 * f64::MAX + 0.25 * f64::MAX;
+    let near = |v: f64| v.is_finite() && ((v - want) / want).abs() <= 1e-15;
+    let mut out = [0.0; 4];
+    let q = tab.shifted_scaled(0.75, 0, 1, &mut out);
+    println!("T9 f64: shifted_scaled one order: q {q}, out0/M {:e}", out[0] / f64::MAX);
+    if q != -1 || !near(out[0]) {
+        return Err(format!("one order: q {q}, out0 {:e}", out[0]));
+    }
+    tab.shifted_scaled(0.75, 0, 2, &mut out);
+    println!("T9 f64: shifted_scaled two orders: out0/M {:e}, out1 {:e}", out[0] / f64::MAX, out[1]);
+    if !near(out[0]) || out[1] != f64::INFINITY {
+        return Err(format!("two orders: out0 {:e}, out1 {:e}", out[0], out[1]));
+    }
+    tab.shifted(0.75, 0, 1, &mut out);
+    if !near(out[0]) {
+        return Err(format!("shifted: out0 {:e}", out[0]));
+    }
+    Ok(())
+}
+
+/// the table of `Edge`
+fn edge_table() -> Table<f64> {
+    let mut o = Opts::new(4, 1e-13);
+    o.last = 1;
+    Table::build(&Edge, 0.0, 0.875, &o).unwrap()
+}
+
+#[test]
+fn t9_a_shift_whose_products_overflow() {
+    t9_check(&edge_table()).unwrap();
+}
+
+/// `NoCapShift` fires T8, at `fraction` 2^-1074 and not at 0.3, and is silent in the first-step and ladder checks, whose
+/// scaled caps are in range
+#[cfg(feature = "mutate")]
+#[test]
+fn control_no_cap_shift() {
+    let c = TableControl::NoCapShift;
+    let mut wrong = vec![];
+    let mut o = Opts::new(3, 1e-13);
+    o.control = c;
+    let ran = t8_check(&o);
+    assert!(
+        ran.as_ref().is_err_and(|m| m.starts_with("Stall")),
+        "T8 under NoCapShift: {ran:?}"
+    );
+    fired("NoCapShift T8", ran, true, &mut wrong);
+    fired("NoCapShift T1 dd", t1_check::<DD>(&broken::<DD>(c)), false, &mut wrong);
+    fired("NoCapShift T1 qd", t1_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    fired("NoCapShift T5 qd", t5_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    fired("NoCapShift T6 qd", t6_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `ShiftNoRescale` fires T9, and is silent in T2a and T2b, whose shifts are all finite
+#[cfg(feature = "mutate")]
+#[test]
+fn control_shift_no_rescale() {
+    let c = TableControl::ShiftNoRescale;
+    let mut wrong = vec![];
+    let mut tab = edge_table();
+    tab.set_control(c);
+    fired("ShiftNoRescale T9", t9_check(&tab), true, &mut wrong);
+    fired(
+        "ShiftNoRescale T2a dd",
+        t2a_check::<DD, QD>(&broken::<DD>(c)),
+        false,
+        &mut wrong,
+    );
+    fired(
+        "ShiftNoRescale T2b qd",
+        t2b_check::<QD, OD>(t2b_qd_start(), -14, &broken::<QD>(c)),
+        false,
+        &mut wrong,
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

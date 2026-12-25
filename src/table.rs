@@ -64,9 +64,10 @@
 //!
 //! The rule is exactly invariant under the scaling (it reads mantissas and powers of two), so the step is the one the
 //! unscaled series would have given: the search runs on the scaled coefficients with the cap `limit / fraction 2^q`, and
-//! the width is its result times `2^q`. The step stores `q` ([`Table::scale`]) and the scaled coefficients
-//! ([`Table::series`]). [`Table::shifted_scaled`] shifts them in the scaled variable; [`Table::shifted`] would have to
-//! unscale them, and panics where that overflows.
+//! the width is its result times `2^q`. Where that cap is itself beyond 2^1000 (a `fraction` near 2^-1074, or a deep
+//! `q`), the variable is raised by the power of two that brings it back, with the same exact covariance. The step
+//! stores `q` ([`Table::scale`]) and the scaled coefficients ([`Table::series`]). [`Table::shifted_scaled`] shifts them
+//! in the scaled variable; [`Table::shifted`] would have to unscale them, and panics where that overflows.
 //!
 //! The step points and widths are the plain table's bit for bit. A stored part whose scaled value is below `f64`'s normal
 //! range is not: the subnormal spacing rounds it, and the lane's renormalization can carry that into the part above, so
@@ -252,6 +253,15 @@ impl Terms {
         Terms { m, e }
     }
 
+    /// the terms in the variable `2^s` times as large: the coefficient `k` times `2^(s k)`
+    fn raised(&mut self, s: i64) {
+        for (k, e) in self.e.iter_mut().enumerate() {
+            if self.m[k] != 0.0 {
+                *e += (s * k as i64) as i32;
+            }
+        }
+    }
+
     /// whether `t_k(h) <= tail S(h) + atol` for the last `last` orders, the terms scaled by the power of two of the
     /// largest
     fn passes(&self, h: f64, last: usize, tail: f64, atol: f64) -> bool {
@@ -305,6 +315,13 @@ impl Terms {
         }
         worst <= tail * sum + atol
     }
+}
+
+/// The power of two by which the variable of a scaled step's width search must be raised for its cap, `limit / fraction`
+/// in the variable of `2^q`, to be an `f64` there: 0 where it is
+fn cap_shift(limit: f64, fraction: f64, q: i32) -> i64 {
+    let top = i64::from(frexp2(limit).1) - i64::from(frexp2(fraction).1) + 1 - i64::from(q);
+    (top - 1000).max(0)
 }
 
 /// The width of a step: the end of the search for the largest `h` up to `cap` at which every function passes (module
@@ -507,7 +524,9 @@ impl<T: Real> Table<T> {
             }
             let mut valid = src.series(x, dir, nb, &mut buf);
             let mut q = 0;
+            let mut scaled = false;
             if let Some((f, k)) = non_finite(&buf, nb) {
+                scaled = true;
                 let ahead = ((valid - x) * dir).min((xb - x).abs());
                 let reach = if ahead > 0.0 { ahead } else { (xb - x).abs() };
                 let first = t.width.last().copied().unwrap_or_else(|| reach.min(opts.hmax));
@@ -531,7 +550,7 @@ impl<T: Real> Table<T> {
             }
             let to_stop = (stop - x).abs();
             let limit = to_stop.min(opts.hmax);
-            let terms: Vec<Terms> = (0..nf).map(|f| Terms::of(&buf[f * nb..(f + 1) * nb])).collect();
+            let mut terms: Vec<Terms> = (0..nf).map(|f| Terms::of(&buf[f * nb..(f + 1) * nb])).collect();
             let cap = limit / fraction;
             #[allow(unused_mut)]
             let mut cap_q = q;
@@ -539,10 +558,24 @@ impl<T: Real> Table<T> {
             if opts.control == TableControl::CapUnscaled {
                 cap_q = 0;
             }
-            let w = scale2(
-                width_of(&terms, scale2(cap, -i64::from(cap_q)), opts, tail),
-                i64::from(q),
-            );
+            let mut cap_s = scale2(cap, -i64::from(cap_q));
+            let mut qw = i64::from(q);
+            #[allow(unused_mut)]
+            let mut up = if scaled {
+                cap_shift(limit, fraction, cap_q)
+            } else {
+                0
+            };
+            #[cfg(feature = "mutate")]
+            if opts.control == TableControl::NoCapShift {
+                up = 0;
+            }
+            if up > 0 {
+                terms.iter_mut().for_each(|t| t.raised(up));
+                cap_s = scale2(limit, -(i64::from(cap_q) + up)) / fraction;
+                qw += up;
+            }
+            let w = scale2(width_of(&terms, cap_s, opts, tail), qw);
             #[allow(unused_mut)]
             let mut h = (fraction * w).min(limit);
             #[cfg(feature = "mutate")]
@@ -686,7 +719,9 @@ impl<T: Real> Table<T> {
 
     /// The jets of function `f` about `x0` in the variable of the step that holds `x0`: `out[k]` is `c_k 2^(q k)` for the
     /// `c_k` of [`Table::shifted`], the series in `t 2^-q`, and the return is `q` ([`Table::scale`]; 0 on a plain step,
-    /// where this is `shifted`). The coefficients of a scaled step stay finite where `shifted` panics.
+    /// where this is `shifted`). The coefficients of a scaled step are finite where `shifted` panics, unless their value in
+    /// the scaled variable is itself beyond `f64`'s range. A product of the shift beyond the range with a result inside it
+    /// is formed again on the series scaled down by a power of two, and scaled back.
     ///
     /// # Panics
     /// `x0` outside the path, `f` outside the functions, `kj` outside 1..=nb, `out` shorter than `kj`.
@@ -705,8 +740,34 @@ impl<T: Real> Table<T> {
         if self.control == TableControl::ShiftNoExponent {
             e = 0;
         }
-        shift(&mut buf, scale_by(self.delta(i, x0), e), kj);
+        let delta = scale_by(self.delta(i, x0), e);
+        shift(&mut buf, delta, kj);
         out[..kj].copy_from_slice(&buf[..kj]);
+        #[allow(unused_mut)]
+        let mut retry = out[..kj].iter().any(|v| !v.to_f64().is_finite());
+        #[cfg(feature = "mutate")]
+        if self.control == TableControl::ShiftNoRescale {
+            retry = false;
+        }
+        if retry {
+            // a product of the shift beyond f64's range with a result in it: the same shift on the series scaled down
+            // so that its largest coefficient is about 1, for the entries that were not finite
+            let c = self.series(i, f);
+            let top = c
+                .iter()
+                .map(|v| v.to_f64().abs())
+                .filter(|&a| a > 0.0)
+                .map(|a| frexp2(a).1)
+                .max();
+            let m = i64::from(top.unwrap_or(0));
+            let mut low: Vec<T> = c.iter().map(|&v| scale_by(v, -m)).collect();
+            shift(&mut low, delta, kj);
+            for (o, l) in out[..kj].iter_mut().zip(&low) {
+                if !o.to_f64().is_finite() {
+                    *o = scale_by(*l, m);
+                }
+            }
+        }
         q
     }
 
@@ -740,8 +801,8 @@ impl<T: Real> Table<T> {
         }
     }
 
-    /// Sets the deliberate error of the lookup (`NoShift`, `ShiftF64`, `ShiftNoExponent`; the others act when the table is
-    /// built).
+    /// Sets the deliberate error of the lookup (`NoShift`, `ShiftF64`, `ShiftNoExponent`, `ShiftNoRescale`; the others act
+    /// when the table is built).
     #[cfg(feature = "mutate")]
     pub fn set_control(&mut self, c: TableControl) {
         self.control = c;
