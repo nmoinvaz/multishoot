@@ -114,9 +114,9 @@ pub enum PlaneControl {
     NoLimit,
 }
 
-/// A deliberate error of the Taylor table ([`crate::table`]): `Wide`, `FractionOne`, `LooseTail`, `IgnoreValidTo` and
-/// `Unscaled` act when the table is built (`Opts::control`), `NoShift` and `ShiftF64` in its lookup
-/// (`Table::set_control`)
+/// A deliberate error of the Taylor table ([`crate::table`]): `Wide`, `FractionOne`, `LooseTail`, `IgnoreValidTo`,
+/// `Unscaled`, `NoExponent`, `CapUnscaled` and `NoLadder` act when the table is built (`Opts::control`), `NoShift`,
+/// `ShiftF64` and `ShiftNoExponent` in its lookup (`Table::set_control`)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableControl {
     /// none
@@ -136,6 +136,17 @@ pub enum TableControl {
     /// the shift's `delta` formed as the difference of two `f64` numbers in `f64` and widened, where it is exact in the
     /// lane's own type
     ShiftF64,
+    /// a scaled step's exponent dropped: the width search reads the scaled coefficients as the plain ones, with the cap
+    /// and the width not scaled, and `q` is stored as 0
+    NoExponent,
+    /// the lookup shifts the series of a scaled step by `delta`, not by `delta 2^-q`
+    ShiftNoExponent,
+    /// the cap of the width search on a scaled step not divided by `2^q`: a step the cap bounds comes out `2^q` times as
+    /// long as it should
+    CapUnscaled,
+    /// the scaled series asked for at the first rung only: a step whose first scaled series is not finite gives
+    /// `NotFinite`
+    NoLadder,
 }
 
 /// A deliberate error in the implicit-ODE recursion or walk ([`crate::implicit`]), the controls of its planted checks

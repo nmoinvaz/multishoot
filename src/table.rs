@@ -370,11 +370,12 @@ fn scaled_series<T: Real, S: SeriesSource<T>>(
     src: &S,
     x: f64,
     dir: f64,
-    nb: usize,
+    opts: &Opts,
     first: f64,
     plain: Error,
     buf: &mut [T],
 ) -> Result<(f64, i32), Error> {
+    let nb = opts.nb;
     let rung = (512 / nb).max(1) as i32;
     let mut q = if first > 0.0 && first.is_finite() {
         ilog2(first)
@@ -390,6 +391,10 @@ fn scaled_series<T: Real, S: SeriesSource<T>>(
             return Ok((valid, q));
         };
         if q == -1000 {
+            return Err(Error::NotFinite { x, f, k });
+        }
+        #[cfg(feature = "mutate")]
+        if opts.control == TableControl::NoLadder {
             return Err(Error::NotFinite { x, f, k });
         }
         q = (q - rung).max(-1000);
@@ -502,7 +507,11 @@ impl<T: Real> Table<T> {
                 let ahead = ((valid - x) * dir).min((xb - x).abs());
                 let reach = if ahead > 0.0 { ahead } else { (xb - x).abs() };
                 let first = t.width.last().copied().unwrap_or_else(|| reach.min(opts.hmax));
-                (valid, q) = scaled_series(src, x, dir, nb, first, Error::NotFinite { x, f, k }, &mut buf)?;
+                (valid, q) = scaled_series(src, x, dir, opts, first, Error::NotFinite { x, f, k }, &mut buf)?;
+                #[cfg(feature = "mutate")]
+                if opts.control == TableControl::NoExponent {
+                    q = 0;
+                }
             }
             let to_valid = (valid - x) * dir;
             if to_valid.is_nan() || to_valid <= 0.0 {
@@ -520,7 +529,13 @@ impl<T: Real> Table<T> {
             let limit = to_stop.min(opts.hmax);
             let terms: Vec<Terms> = (0..nf).map(|f| Terms::of(&buf[f * nb..(f + 1) * nb])).collect();
             let cap = limit / fraction;
-            let w = scale2(width_of(&terms, scale2(cap, -i64::from(q)), opts, tail), i64::from(q));
+            #[allow(unused_mut)]
+            let mut cap_q = q;
+            #[cfg(feature = "mutate")]
+            if opts.control == TableControl::CapUnscaled {
+                cap_q = 0;
+            }
+            let w = scale2(width_of(&terms, scale2(cap, -i64::from(cap_q)), opts, tail), i64::from(q));
             #[allow(unused_mut)]
             let mut h = (fraction * w).min(limit);
             #[cfg(feature = "mutate")]
@@ -677,7 +692,13 @@ impl<T: Real> Table<T> {
     fn shifted_in(&self, i: usize, x0: f64, f: usize, kj: usize, out: &mut [T]) -> i32 {
         let q = self.q[i];
         let mut buf = self.series(i, f).to_vec();
-        shift(&mut buf, scale_by(self.delta(i, x0), -i64::from(q)), kj);
+        #[allow(unused_mut)]
+        let mut e = -i64::from(q);
+        #[cfg(feature = "mutate")]
+        if self.control == TableControl::ShiftNoExponent {
+            e = 0;
+        }
+        shift(&mut buf, scale_by(self.delta(i, x0), e), kj);
         out[..kj].copy_from_slice(&buf[..kj]);
         q
     }
@@ -712,7 +733,8 @@ impl<T: Real> Table<T> {
         }
     }
 
-    /// Sets the deliberate error of the lookup (`NoShift`, `ShiftF64`; the others act when the table is built).
+    /// Sets the deliberate error of the lookup (`NoShift`, `ShiftF64`, `ShiftNoExponent`; the others act when the table is
+    /// built).
     #[cfg(feature = "mutate")]
     pub fn set_control(&mut self, c: TableControl) {
         self.control = c;
