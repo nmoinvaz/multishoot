@@ -561,11 +561,7 @@ impl<T: Real> Table<T> {
             let mut cap_s = scale2(cap, -i64::from(cap_q));
             let mut qw = i64::from(q);
             #[allow(unused_mut)]
-            let mut up = if scaled {
-                cap_shift(limit, fraction, cap_q)
-            } else {
-                0
-            };
+            let mut up = if scaled { cap_shift(limit, fraction, cap_q) } else { 0 };
             #[cfg(feature = "mutate")]
             if opts.control == TableControl::NoCapShift {
                 up = 0;
