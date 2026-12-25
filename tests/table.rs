@@ -3134,3 +3134,82 @@ fn control_shift_no_rescale() {
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `2^1100 t + 2^70 t^2` about every point: with `last` 1 and `tail` 0.5 the rule passes iff `2^70 h <= 2^1100`, so the
+/// width is 2^1030, which is not an `f64`, and its plain series has an infinity at order 1
+struct Thin;
+
+impl SeriesSource<f64> for Thin {
+    fn functions(&self) -> usize {
+        1
+    }
+    fn series(&self, _: f64, dir: f64, _: usize, out: &mut [f64]) -> f64 {
+        out.copy_from_slice(&[0.0, times_pow2(1.0, 1100), times_pow2(1.0, 70)]);
+        dir * f64::INFINITY
+    }
+    fn series_scaled(&self, _: f64, dir: f64, _: usize, q: i32, out: &mut [f64]) -> Option<f64> {
+        let q = i64::from(q);
+        out.copy_from_slice(&[0.0, times_pow2(1.0, 1100 + q), times_pow2(1.0, 70 + 2 * q)]);
+        Some(dir * f64::INFINITY)
+    }
+}
+
+/// **T10, a width past `f64`'s range with a step inside it.** `Thin` on [0, 2^-40], nb 3, `last` 1, `tail` 0.5, with
+/// `fraction` 2^-1074: the width is 2^1030 and the step `fraction` times it, 2^-44, so the path takes 16 or 17 steps.
+/// Passes iff the table is `Ok`, the first step is 2^-44 to within 1e-9 (relative) and none is longer
+fn t10_check(o: &Opts) -> Result<(), String> {
+    let mut o = o.clone();
+    o.last = 1;
+    o.tail = 0.5;
+    o.fraction = f64::from_bits(1);
+    let r = Table::<f64>::build(&Thin, 0.0, p2(-40), &o);
+    println!("T10 f64: {}", outcome(&r));
+    let t = r.map_err(|e| format!("{e:?}"))?;
+    let step = p2(-44);
+    let len = |i: usize| t.bounds(i).1 - t.bounds(i).0;
+    let first = len(0);
+    let longest = (0..t.steps()).map(len).fold(0.0, f64::max);
+    println!(
+        "T10 f64: width 0 {}, first step / 2^-44 {:e}, longest / 2^-44 {:e}",
+        t.width(0),
+        first / step,
+        longest / step
+    );
+    if !(16..=17).contains(&t.steps())
+        || ((first - step) / step).abs() > 1e-9
+        || longest > step * (1.0 + 1e-9)
+    {
+        return Err(format!("{} steps, first {first:e}, longest {longest:e}", t.steps()));
+    }
+    Ok(())
+}
+
+#[test]
+fn t10_a_width_past_the_range() {
+    t10_check(&Opts::new(3, 0.5)).unwrap();
+}
+
+/// `NoStepScale` fires T10, as one step of the whole path, and is silent in T8 and in the first-step and ladder checks,
+/// whose widths are inside `f64`'s range
+#[cfg(feature = "mutate")]
+#[test]
+fn control_no_step_scale() {
+    let c = TableControl::NoStepScale;
+    let mut wrong = vec![];
+    let mut o = Opts::new(3, 0.5);
+    o.control = c;
+    let ran = t10_check(&o);
+    assert!(
+        ran.as_ref().is_err_and(|m| m.starts_with("1 steps")),
+        "T10 under NoStepScale: {ran:?}"
+    );
+    fired("NoStepScale T10", ran, true, &mut wrong);
+    let mut o = Opts::new(3, 1e-13);
+    o.control = c;
+    fired("NoStepScale T8", t8_check(&o), false, &mut wrong);
+    fired("NoStepScale T1 dd", t1_check::<DD>(&broken::<DD>(c)), false, &mut wrong);
+    fired("NoStepScale T1 qd", t1_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    fired("NoStepScale T5 qd", t5_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    fired("NoStepScale T6 qd", t6_check::<QD>(&broken::<QD>(c)), false, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
