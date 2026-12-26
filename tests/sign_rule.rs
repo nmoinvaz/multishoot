@@ -275,19 +275,11 @@ fn all_lanes(sc: Scale, st: Stop, print: bool) -> (usize, usize, usize) {
     (iters, pass, runs)
 }
 
-#[test]
-fn rule_table() {
-    let mut rows = vec![];
-    for sc in [Scale::None, Scale::Det, Scale::Det2, Scale::Fro] {
-        for st in [Stop::Radial, Stop::Polar, Stop::C] {
-            let (iters, pass, runs) = all_lanes(sc, st, true);
-            println!(
-                "RULE {:?} {:?}: iterations {} passing runs {} of {}",
-                sc, st, iters, pass, runs
-            );
-            rows.push((sc, st, iters, pass, runs));
-        }
-    }
+type RuleRow = (Scale, Stop, usize, usize, usize);
+
+/// the declared choice: among the candidates that pass every run, the fewest iterations (within 5 %, preferring the
+/// determinant scalings); if none passes everything, the most passing runs
+fn choice(rows: &[RuleRow]) -> (RuleRow, usize) {
     let full: Vec<_> = rows.iter().filter(|r| r.3 == r.4).copied().collect();
     let pick = if full.is_empty() {
         *rows.iter().max_by_key(|r| (r.3, std::cmp::Reverse(r.2))).unwrap()
@@ -301,15 +293,62 @@ fn rule_table() {
         near.sort_by_key(|r| (matches!(r.0, Scale::Det | Scale::Det2), r.0 != Scale::None, r.2));
         near[0]
     };
+    (pick, full.len())
+}
+
+/// the library's rule (det, C) is the choice and passes every run
+fn library_rule_chosen(pick: &RuleRow) -> bool {
+    pick.0 == Scale::Det && pick.1 == Stop::C && pick.3 == pick.4
+}
+
+#[test]
+fn rule_table() {
+    let mut rows = vec![];
+    for sc in [Scale::None, Scale::Det, Scale::Det2, Scale::Fro] {
+        for st in [Stop::Radial, Stop::Polar, Stop::C] {
+            let (iters, pass, runs) = all_lanes(sc, st, true);
+            println!(
+                "RULE {:?} {:?}: iterations {} passing runs {} of {}",
+                sc, st, iters, pass, runs
+            );
+            rows.push((sc, st, iters, pass, runs));
+        }
+    }
+    let (pick, nfull) = choice(&rows);
     println!(
         "CHOICE {:?} {:?} (iterations {}, passing {} of {}; candidates passing everything: {})",
-        pick.0,
-        pick.1,
-        pick.2,
-        pick.3,
-        pick.4,
-        full.len()
+        pick.0, pick.1, pick.2, pick.3, pick.4, nfull
     );
+    assert!(
+        library_rule_chosen(&pick),
+        "the choice is not (Det, C) passing every run: {pick:?}"
+    );
+}
+
+/// Control of `rule_table`'s assertion: a table in which (det, C) fails one of its runs must not choose it
+#[test]
+fn rule_table_assertion_fires() {
+    let mut rows = vec![];
+    for (k, sc) in [Scale::None, Scale::Det, Scale::Det2, Scale::Fro]
+        .into_iter()
+        .enumerate()
+    {
+        for (m, st) in [Stop::Radial, Stop::Polar, Stop::C].into_iter().enumerate() {
+            let iters = 500 + 10 * (3 * k + m);
+            rows.push((sc, st, iters, 42, 42));
+        }
+    }
+    let lib = rows.iter_mut().find(|r| r.0 == Scale::Det && r.1 == Stop::C).unwrap();
+    lib.2 = 400;
+    assert!(
+        library_rule_chosen(&choice(&rows).0),
+        "the planted table must choose (Det, C)"
+    );
+    let lib = rows.iter_mut().find(|r| r.0 == Scale::Det && r.1 == Stop::C).unwrap();
+    lib.3 = 41;
+    let (pick, _) = choice(&rows);
+    println!("control: (Det, C) fails one run, choice {:?} {:?}", pick.0, pick.1);
+    assert!(!library_rule_chosen(&pick));
 }
 
 /// The library's `matrix_sign` is the candidate (det, C): on every run of the planted case it takes the same number

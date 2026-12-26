@@ -148,8 +148,12 @@ fn cm<T: Lane, const R: usize>(rows: &[[f64; R]; R]) -> Vec<T> {
         .collect()
 }
 
+/// the largest |a_i - b_i|, NaN if any difference is NaN (`f64::max` would drop it)
 fn max_err<T: Lane>(a: &[T], b: &[T]) -> f64 {
-    a.iter().zip(b).map(|(&x, &y)| (x - y).mag()).fold(0.0, f64::max)
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| (x - y).mag())
+        .fold(0.0, |m, e| if e.is_nan() || e > m { e } else { m })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -157,10 +161,27 @@ fn max_err<T: Lane>(a: &[T], b: &[T]) -> f64 {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 fn lin<T: Lane>(c: SC) -> Vec<Chk> {
+    lin_x::<T>(c, false)
+}
+
+/// `corrupt` moves every determinant and the first entry of every inverse by 1e-6 of its size after it is computed (a
+/// wrong result: the accuracy checks must fail)
+fn lin_x<T: Lane>(c: SC, corrupt: bool) -> Vec<Chk> {
+    let bend = |x: T| {
+        if corrupt {
+            x + x * T::from_f64(1e-6) + T::from_f64(1e-6)
+        } else {
+            x
+        }
+    };
+    let bend_v = |mut v: Vec<T>| {
+        v[0] = bend(v[0]);
+        v
+    };
     let eps = T::EPS;
     let mut v = vec![];
     let p: Vec<T> = cm(&P);
-    match (det_c(&p, N, c), inv_c(&p, N, c)) {
+    match (det_c(&p, N, c).map(bend), inv_c(&p, N, c).map(bend_v)) {
         (Ok(d), Ok(i)) => {
             let e = (d - T::one()).mag();
             v.push(chk("det_P", e <= 1e2 * 4.0 * eps, format!("{e:.2e}")));
@@ -172,7 +193,7 @@ fn lin<T: Lane>(c: SC) -> Vec<Chk> {
     let m5: Vec<T> = (0..5)
         .flat_map(|j| (0..5).map(move |i| T::from_f64(M5[i][j] as f64)))
         .collect();
-    match (det_c(&m5, 5, c), inv_c(&m5, 5, c)) {
+    match (det_c(&m5, 5, c).map(bend), inv_c(&m5, 5, c).map(bend_v)) {
         (Ok(d), Ok(i)) => {
             let e = (d - T::from_f64(M5_DET as f64)).mag() / 37.0;
             v.push(chk("det_M5", e <= 1e2 * 5.0 * eps, format!("{e:.2e}")));
@@ -190,7 +211,7 @@ fn lin<T: Lane>(c: SC) -> Vec<Chk> {
             .flat_map(|j| (0..3).map(move |i| T::from_ri(GC3[i][j].0 as f64, GC3[i][j].1 as f64)))
             .collect();
         let want = T::from_ri(GC3_DET.0 as f64, GC3_DET.1 as f64);
-        match det_c(&g, 3, c) {
+        match det_c(&g, 3, c).map(bend) {
             Ok(d) => {
                 let e = (d - want).mag() / want.mag();
                 v.push(chk("det_gauss", e <= 1e2 * 3.0 * eps, format!("{e:.2e}")));
@@ -301,7 +322,7 @@ fn sign<T: Lane>(cplx: bool, c: SC) -> Vec<Chk> {
                 let dif: Vec<T> = p.iter().zip(&pex).map(|(&x, &y)| x - y).collect();
                 let err = fro(&dif) / fro(&pex);
                 worst[0] = worst[0].max(err / bar);
-                if err > bar {
+                if err.is_nan() || err > bar {
                     bad(
                         0,
                         format!("d={d:e} scale={scale:e}: {err:.2e} > {bar:.2e}"),
@@ -313,7 +334,7 @@ fn sign<T: Lane>(cplx: bool, c: SC) -> Vec<Chk> {
                 let cmm: Vec<T> = ap.iter().zip(&pa).map(|(&x, &y)| x - y).collect();
                 let comm = fro(&cmm) / (fro(&a) * fro(&p));
                 worst[1] = worst[1].max(comm / bar);
-                if comm > bar {
+                if comm.is_nan() || comm > bar {
                     bad(
                         1,
                         format!("d={d:e} scale={scale:e}: {comm:.2e} > {bar:.2e}"),
@@ -334,7 +355,7 @@ fn sign<T: Lane>(cplx: bool, c: SC) -> Vec<Chk> {
                     let q = Plane::<T>::new(n, 2, &basis);
                     let off = off_plane(q.columns(), &span_p::<T>(lo));
                     worst[k] = worst[k].max(off / bar);
-                    if off > bar {
+                    if off.is_nan() || off > bar {
                         bad(
                             k,
                             format!("d={d:e} scale={scale:e}: {off:.2e} > {bar:.2e}"),
@@ -351,7 +372,7 @@ fn sign<T: Lane>(cplx: bool, c: SC) -> Vec<Chk> {
                 let q = Plane::<T>::new(n, 2, &basis);
                 let off = off_plane(q.columns(), &span_p::<T>(0));
                 worst[5] = worst[5].max(off / bar);
-                if off > bar {
+                if off.is_nan() || off > bar {
                     bad(
                         5,
                         format!("d={d:e} scale={scale:e}: {off:.2e} > {bar:.2e}"),
@@ -641,7 +662,7 @@ fn t_checks<T: Lane>(arm: Arm, c: SC) -> Vec<Chk> {
             Ok(dv) => {
                 let e = (*dv - truth).mag() / mag.mag().max(1.0);
                 worst_v = worst_v.max(e / (1e5 * eps));
-                if e > 1e5 * eps {
+                if e.is_nan() || e > 1e5 * eps {
                     ok_v = false;
                     note_v = format!(
                         "s={}: |D - planted| {e:.2e} (D {:e}, planted {:e})",
@@ -650,12 +671,12 @@ fn t_checks<T: Lane>(arm: Arm, c: SC) -> Vec<Chk> {
                         truth.re_f64()
                     );
                 }
-                if dv.re_f64() <= 0.0 {
+                if dv.re_f64().is_nan() || dv.re_f64() <= 0.0 {
                     ok_sign = false;
                     note_s = format!("s={}: D = {:e} is not positive", tc.s, dv.re_f64());
                 }
                 let eo = (*dv - own).mag() / mag.mag().max(1.0);
-                if eo > 1e5 * eps {
+                if eo.is_nan() || eo > 1e5 * eps {
                     ok_own = false;
                     note_o = format!("s={}: |D - its own planted value| {eo:.2e}", tc.s);
                 }
@@ -719,12 +740,33 @@ fn outputs<T: Lane>(tiny: bool) -> Vec<T> {
     out
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Bend {
+    None,
+    Re,
+    Im,
+}
+
+/// `bend` changes the first complex output after it is computed: its real part by one (`Re`) or its imaginary part to
+/// 5e-324 (`Im`), each a wrong result for one of the two checks
 fn bits_check<R: Lane>(tiny: bool) -> Vec<Chk>
 where
     Complex<R>: Lane,
 {
+    bits_check_x::<R>(tiny, Bend::None)
+}
+
+fn bits_check_x<R: Lane>(tiny: bool, bend: Bend) -> Vec<Chk>
+where
+    Complex<R>: Lane,
+{
     let real = outputs::<R>(false);
-    let cx = outputs::<Complex<R>>(tiny);
+    let mut cx = outputs::<Complex<R>>(tiny);
+    match bend {
+        Bend::None => {}
+        Bend::Re => cx[0].re = cx[0].re + R::one(),
+        Bend::Im => cx[0].im = R::from_f64(5e-324),
+    }
     let mut re_ok = real.len() == cx.len();
     let mut im_ok = re_ok;
     for (r, z) in real.iter().zip(&cx) {
@@ -842,6 +884,39 @@ fn wrong_inputs() {
             !f.contains(&"D_own_planted"),
             "the arbitrary start's own planted sign: {f:?}"
         );
+    }
+}
+
+/// wrong results fed to the checks after they are computed: a NaN difference, a moved determinant or inverse entry,
+/// and a changed real or imaginary part
+#[test]
+fn wrong_results() {
+    assert!(max_err::<f64>(&[f64::NAN, 1.0], &[0.0, 1.0]).is_nan());
+    assert!(max_err::<f64>(&[1.0, f64::NAN], &[1.0, 0.0]).is_nan());
+    for (lane, v) in [
+        ("f64", lin_x::<f64>(SC_NONE, true)),
+        ("dd", lin_x::<DD>(SC_NONE, true)),
+        ("cf64", lin_x::<Complex<f64>>(SC_NONE, true)),
+        ("cdd", lin_x::<Complex<DD>>(SC_NONE, true)),
+    ] {
+        let f = failed(&v);
+        println!("control corrupt on lin {lane}: failed {f:?}");
+        for m in ["det_P", "inverse_P", "det_M5", "inverse_M5"] {
+            assert!(f.contains(&m), "{lane}: {m} must fail: {f:?}");
+        }
+        assert_eq!(
+            f.contains(&"det_gauss"),
+            lane.starts_with('c'),
+            "{lane}: det_gauss: {f:?}"
+        );
+    }
+    for (bend, must, silent) in [
+        (Bend::Re, "real_data_re_bits", "real_data_im_zero"),
+        (Bend::Im, "real_data_im_zero", "real_data_re_bits"),
+    ] {
+        let f = failed(&bits_check_x::<f64>(false, bend));
+        println!("control bend on real-data bits: failed {f:?}");
+        assert!(f.contains(&must) && !f.contains(&silent), "{f:?}");
     }
 }
 
