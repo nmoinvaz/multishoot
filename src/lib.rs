@@ -52,7 +52,8 @@
 //! * [`projected`]: one field's rows of a block replaced by a projection onto its low harmonics;
 //! * [`relayout`]: a solution moved to new node positions or another number of collocation points;
 //! * [`plane`]: a k-plane of solutions of a linear system y' = J(x) y, real or complex, carried through Taylor steps with an
-//!   orthonormalization after each, and the log of its volume;
+//!   orthonormalization after each, and the log of its volume; its start plane from the matrix sign function of a frozen J0, and the
+//!   matching determinant of two planes;
 //! * [`table`]: the Taylor series of a problem's coefficient functions about the start of each step of a path, every
 //!   step cut by the width at which the stored series have converged, and the shifted jets at any point between;
 //! * [`lane`]: the lane types the engine is generic over, and constants in each lane's own precision;

@@ -253,3 +253,39 @@ pub enum SonicControl {
     /// every level's Jacobian formed by unit steps of y_k, whatever the size of its residual
     UnitStep,
 }
+
+/// A deliberate error of the start plane and the matching determinant
+/// ([`crate::plane::stable_plane_framed_controlled`] and
+/// the other `*_controlled` functions of [`crate::plane`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartControl {
+    /// none
+    None,
+    /// elimination pivots on the first nonzero entry of the column, not the largest
+    NoPivot,
+    /// a zero pivot divided by, not reported
+    NoPivotCheck,
+    /// the growing plane returned for `Side::Decaying` and the decaying one for `Side::Growing`
+    WrongSide,
+    /// the sign iteration stopped at the first relative change below 0.1 and returned that iterate
+    EarlyStop,
+    /// the sign iteration without its scaling
+    NoScale,
+    /// the sign iteration with a cap of 4 iterations, whose iterate at the cap is returned as a result
+    NoReport,
+    /// the sign iteration with a cap of 4 iterations in place of 60, still reported: the exerciser of the cap's error
+    /// path (no planted
+    /// matrix reaches the real cap: 16 iterations at most in the harness)
+    LowCap,
+    /// the sign iteration without its check that the sides of the eigenvalues are stable under a roundoff
+    /// perturbation: the sign of a nearby matrix is returned for an eigenvalue on the axis
+    NoGuard,
+    /// the first two columns of the start plane's basis swapped (the orientation of the plane reversed)
+    SwapCols,
+    /// the matching determinant returned as its modulus: the phase of a complex system lost
+    DropPhase,
+    /// the planes of the matching determinant joined in reverse order
+    JoinReverse,
+    /// the sign iteration fed J0 with its entry (0, 1) scaled by 1 + 1e-3
+    WrongJ0,
+}
