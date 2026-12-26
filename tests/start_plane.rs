@@ -420,7 +420,20 @@ fn api_errors<T: Lane>() -> Vec<Chk> {
     let r = stable_plane_framed(&minus_id, N, Side::Growing, &f2);
     v.push(chk(
         "dimension_growing",
-        matches!(r, Err(StartError::Dimension { .. })),
+        matches!(r, Err(StartError::Dimension { k: 2, .. })),
+        format!("{:?}", r.as_ref().err()),
+    ));
+    let r = stable_plane_framed(&minus_id, N, Side::Growing, &f2[..7]);
+    v.push(chk(
+        "shape_frame_rank0",
+        matches!(r, Err(StartError::Shape(_))),
+        format!("{:?}", r.as_ref().err()),
+    ));
+    let zero = vec![T::zero(); N * N];
+    let r = stable_plane_framed(&zero, N, Side::Decaying, &f2[..7]);
+    v.push(chk(
+        "shape_frame_first",
+        matches!(r, Err(StartError::Shape(_))),
         format!("{:?}", r.as_ref().err()),
     ));
     let r = stable_plane_framed(&minus_id, N, Side::Decaying, &f2[..7]);

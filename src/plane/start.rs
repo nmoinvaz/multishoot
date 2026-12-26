@@ -482,20 +482,20 @@ pub fn stable_plane<T: Real>(j0: &[T], n: usize, side: Side) -> Result<Vec<T>, S
 }
 
 fn start_in<T: Real>(j0: &[T], n: usize, side: Side, frame: Option<&[T]>, ctl: Ctl) -> Result<Vec<T>, StartError> {
+    if let Some(f) = frame {
+        if n > 0 && f.len() % n != 0 {
+            return Err(StartError::Shape("a frame of n x k entries"));
+        }
+    }
     let sg = sign_in(j0, n, ctl)?;
-    let k = projector_rank(&sg.s, n, side).map_err(|rank| StartError::Dimension {
-        rank,
-        k: frame.map_or(0, |f| f.len() / n),
-    })?;
+    let frame_k = frame.map_or(0, |f| f.len() / n);
+    let k = projector_rank(&sg.s, n, side).map_err(|rank| StartError::Dimension { rank, k: frame_k })?;
     if k == 0 {
-        return Err(StartError::Dimension { rank: 0.0, k: 0 });
+        return Err(StartError::Dimension { rank: 0.0, k: frame_k });
     }
     let p = projector(&sg.s, n, side, ctl);
     let mut basis = match frame {
         Some(f) => {
-            if f.len() % n != 0 {
-                return Err(StartError::Shape("a frame of n x k entries"));
-            }
             if f.len() / n != k {
                 return Err(StartError::Dimension {
                     rank: k as f64,
