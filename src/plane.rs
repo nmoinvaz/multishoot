@@ -24,15 +24,18 @@
 //! (the trait keeps the name `Real` of the real lanes it began with). The orthonormalization then uses the Hermitian product
 //! `sum conj(y_p) y_c` and the norm `sqrt(sum |y|^2)`; R keeps a real positive diagonal, so [`Plane::ln_vol`] stays real
 //! (a `Complex` with a zero imaginary part) and **the phase the flow gives the columns stays in Q**, where the plane's
-//! orthonormal basis is the unique one with R positive: for a determinant of two planes, `det[Q_1 | Q_2]` carries the phase
-//! of the determinant of the unnormalized columns, and the volumes only its modulus. Real data on a `Complex` lane give
-//! the real lane's bits: the extra methods of [`Real`] (`conj`, `abs2`, `mag`, `re_f64`) are the identity, `z * z`, `|x|`
+//! orthonormal basis is the unique one with R positive: for a determinant of two planes, `det[Q_1 | Q_2]` ([`det_join`])
+//! carries the phase of the determinant of the unnormalized columns, and the volumes only its modulus. Real data on a
+//! `Complex` lane give the real lane's bits: the extra methods of [`Real`] (`conj`, `abs2`, `mag`, `re_f64`) are the identity, `z * z`, `|x|`
 //! and `x` on the real lanes, and `Complex` takes the real lane's own operation for quotient, reciprocal, square root and
 //! logarithm when its imaginary part is zero.
 //!
 //! The coefficients are scalars of one lane, so the plane does not use [`crate::Work`] or [`crate::Fl`] (fields on
 //! collocation points, eight lanes per value) or the series lanes (`Jet<N>`, a series in the eight lanes of a vector);
 //! it shares the planner's [`Plan`] and its step rule.
+mod start;
+pub use start::*;
+
 use crate::bits::pow2;
 use crate::taylor::{step_from_norms, Plan};
 use multidouble::dd::DD;

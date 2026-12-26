@@ -83,6 +83,10 @@ module knows nothing of the problem.
 | `plane::Plane::new`, `advance` | the plane from a basis (its volume recorded), carried from xa to xb by steps of the planner's rule (`Plan`), orthonormalized after each (positive diagonal) |
 | `Plane::columns`, `ln_vol` | the orthonormal basis, and the log of the volume gained: `sum ln R_ii` of every step, so `(g_1 + ... + g_k) x` for the k fastest modes and `Re int tr J dx` for k = n |
 | `plane::orthonormalize` | Gram-Schmidt of the columns of a column-major matrix (Hermitian product on a complex scalar), twice per column, the diagonal of R positive |
+| `plane::det`, `inverse` | the determinant and inverse of a column-major `n x n` matrix over the plane's scalar, pivoting on `mag`; a zero pivot is `StartError::ZeroPivot`, a NaN or infinite candidate `NotFinite`, and nothing is divided by a zero pivot |
+| `plane::matrix_sign` | the matrix sign function by the Newton iteration scaled by `abs(det X)^(-1/n)` for its first 8 steps, stopped at a relative change of `10 sqrt(eps)` plus one step; `NoConvergence` at 60 steps, and `NearAxis` where the sides of the eigenvalues change under a roundoff perturbation (an eigenvalue on the imaginary axis or within roundoff of it) |
+| `plane::stable_plane_framed`, `stable_plane` | the basis `P F` of the decaying (`Side::Decaying`) or growing start plane of a frozen matrix J0, P = (I -+ S) / 2 and F a fixed frame, whose orientation is the plane's; `stable_plane` picks the frame from P by a pivoted Gram-Schmidt, and its orientation can change with J0 |
+| `plane::det_join` | `det[Q_1, Q_2, ...]` (the planes' orthonormal bases side by side, in order): the matching determinant, with the phase of a complex system; `Shape` unless the planes' k sum to n, `ZeroPivot` for planes that share a vector |
 
 ![The plane stepper keeping a plane of two modes and its log-volume to roundoff in f64, DD and QD, while the same columns carried alone lose it where 16x = ln(1/eps)](docs/figures/plane.svg)
 
