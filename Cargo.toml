@@ -29,8 +29,9 @@ multidouble = "10.5.1"
 # step observer in the damped loops, and a step retried with new factors counted once against max_iter; 0.5.2: Neg on
 # Cx, which sonic's SeriesNum takes; 0.6.0: the trial's own correction rule (Damping::Own), the ladder's caller factors
 # and observer, and series_given; 0.7.0: on multidouble 8.0.0; 0.8.0: on multidouble 9.0.0; 0.9.0: on multidouble
-# 10.0.0; 0.10.0: a branch continued in its parameter by the caller's solve, and the rule that stops a slow run early
-multisolver = "0.10.0"
+# 10.0.0; 0.10.0: a branch continued in its parameter by the caller's solve, and the rule that stops a slow run early;
+# 0.11.0: a small refused step that still cuts max |F| is halved, not taken for the floor
+multisolver = "0.11.0"
 rayon = "1.10"
 
 [features]
