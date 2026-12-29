@@ -16,8 +16,8 @@ use crate::shooting::Shooting;
 use multidouble::dual::Tangents;
 use multidouble::field::Fl;
 use multidouble::linalg::ld_for;
-use multidouble::native::{Ou, Oun, Qun};
-use multidouble::precision::{Octo, Precision, Quad};
+use multidouble::native::{Du, Dun, Ou, Oun, Qu, Qun};
+use multidouble::precision::{Double, Octo, Precision, Quad};
 use multidouble::simd::Native;
 use multisolver::Problem;
 use rayon::prelude::*;
@@ -411,12 +411,11 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         }
     }
 
-    /// The layout as an octo-double problem ([`multisolver::Problem`] at [`Octo`]) whose exact Jacobian takes n
-    /// tangents per evaluation: `jacobian_tangents` with multidouble's `Ou` lanes for n = 1 and `Oun<n>` for n = 2,
-    /// 4 or 8; any other n is an error. Its residual is `residual::<Octo>`'s and its Jacobian `jacobian::<Octo>`'s,
-    /// bit for bit, so multisolver's solvers take the same steps on it as on the layout; only the Jacobian's cost
-    /// changes, one evaluation of a block serving up to n of its columns. Octo-double only: multidouble's lanes with
-    /// several tangents in the value's precision (`Tangents`) are `Ou` and `Oun<N>`, octo-double's.
+    /// The layout as a problem ([`multisolver::Problem`]) in double-, quad- or octo-double whose exact Jacobian takes n
+    /// tangents per evaluation: `jacobian_tangents` with multidouble's `Du`, `Qu` or `Ou` lanes for n = 1 and
+    /// `Dun<n>`, `Qun<n>` or `Oun<n>` for n = 2, 4 or 8; any other n is an error. In each precision its residual is
+    /// the layout's and its Jacobian `jacobian`'s, bit for bit, so multisolver's solvers take the same steps on it as
+    /// on the layout; only the Jacobian's cost changes, one evaluation of a block serving up to n of its columns.
     pub fn with_tangents(&self, n: usize) -> Result<WithTangents<'_, E, B>, String> {
         match n {
             1 | 2 | 4 | 8 => Ok(WithTangents { sh: self, n }),
@@ -425,8 +424,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
     }
 }
 
-/// A layout as an octo-double problem whose Jacobian takes several tangents per evaluation
-/// ([`Shooting::with_tangents`])
+/// A layout as a problem whose Jacobian takes several tangents per evaluation ([`Shooting::with_tangents`])
 pub struct WithTangents<'a, E: Equations<B>, const B: usize> {
     sh: &'a Shooting<E, B>,
     n: usize,
@@ -439,20 +437,31 @@ impl<E: Equations<B>, const B: usize> WithTangents<'_, E, B> {
     }
 }
 
-impl<E: Equations<B>, const B: usize> Problem<Octo> for WithTangents<'_, E, B> {
-    fn len(&self) -> usize {
-        self.sh.len()
-    }
-    fn residual(&self, z: &[&[f64]], par: bool) -> Result<Vec<<Octo as Precision<Native>>::Scalar>, String> {
-        self.sh.residual::<Octo>(z, par)
-    }
-    fn jacobian(&self, z: &[&[f64]], par: bool) -> Result<(Vec<Vec<f64>>, usize), String> {
-        match self.n {
-            1 => self.sh.jacobian_tangents::<Octo, Ou>(z, par),
-            2 => self.sh.jacobian_tangents::<Octo, Oun<2>>(z, par),
-            4 => self.sh.jacobian_tangents::<Octo, Oun<4>>(z, par),
-            8 => self.sh.jacobian_tangents::<Octo, Oun<8>>(z, par),
-            n => Err(format!("with_tangents: 1, 2, 4 or 8 tangents per evaluation, not {n}")),
+/// `Problem<P>` for `WithTangents`, from P's lanes with one tangent and with several
+macro_rules! problem_with_tangents {
+    ($($p:ty, $one:ty, $many:ident;)*) => {$(
+        impl<E: Equations<B>, const B: usize> Problem<$p> for WithTangents<'_, E, B> {
+            fn len(&self) -> usize {
+                self.sh.len()
+            }
+            fn residual(&self, z: &[&[f64]], par: bool) -> Result<Vec<<$p as Precision<Native>>::Scalar>, String> {
+                self.sh.residual::<$p>(z, par)
+            }
+            fn jacobian(&self, z: &[&[f64]], par: bool) -> Result<(Vec<Vec<f64>>, usize), String> {
+                match self.n {
+                    1 => self.sh.jacobian_tangents::<$p, $one>(z, par),
+                    2 => self.sh.jacobian_tangents::<$p, $many<2>>(z, par),
+                    4 => self.sh.jacobian_tangents::<$p, $many<4>>(z, par),
+                    8 => self.sh.jacobian_tangents::<$p, $many<8>>(z, par),
+                    n => Err(format!("with_tangents: 1, 2, 4 or 8 tangents per evaluation, not {n}")),
+                }
+            }
         }
-    }
+    )*};
+}
+
+problem_with_tangents! {
+    Double, Du, Dun;
+    Quad, Qu, Qun;
+    Octo, Ou, Oun;
 }

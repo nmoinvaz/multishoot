@@ -3,13 +3,15 @@
 //! which takes four: the eigenproblem `Cylinder` (two globals, two extra rows, planned segments) and the planted
 //! problem with projected rows, at states perturbed off the solution; `Shooting::jacobian`'s bits against those the
 //! one-tangent Jacobian gave before it took four; and the layout as a problem with n tangents per evaluation
-//! (`Shooting::with_tangents`) against the layout, through multisolver's Newton step.
+//! (`Shooting::with_tangents`) against the layout in double-, quad- and octo-double, through multisolver's Newton
+//! step.
 mod common;
 
 use common::{as_pointwise, perturbed, Cylinder, Fnv, Planted};
-use multishoot::multidouble::native::{Ou, Oun, Qu, Qun};
+use multishoot::jacobian::WithTangents;
+use multishoot::multidouble::native::{Du, Dun, Ou, Oun, Qu, Qun};
 use multishoot::periodic::Parity;
-use multishoot::{Equations, Native, Octo, Precision, Problem, Quad, Shooting};
+use multishoot::{Double, Equations, Native, Octo, Precision, Problem, Quad, Shooting};
 use multisolver::newton::Step;
 use multisolver::prec::{parts, widen};
 
@@ -198,8 +200,8 @@ fn jacobian_tangents_control_order() {
 }
 
 /// the parts of dz and of F in which two Newton steps differ (every one when the shapes differ)
-fn steps_differ(a: &Step<Octo>, b: &Step<Octo>) -> usize {
-    let part = <Octo as Precision<Native>>::part;
+fn steps_differ<P: Precision<Native>>(a: &Step<P>, b: &Step<P>) -> usize {
+    let part = P::part;
     if a.f.len() != b.f.len() || a.dz.len() != b.dz.len() || a.dz.iter().zip(&b.dz).any(|(p, q)| p.len() != q.len()) {
         return usize::MAX;
     }
@@ -211,35 +213,45 @@ fn steps_differ(a: &Step<Octo>, b: &Step<Octo>) -> usize {
     let f: usize =
         a.f.iter()
             .zip(&b.f)
-            .map(|(&x, &y)| (0..8).filter(|&q| part(x, q).to_bits() != part(y, q).to_bits()).count())
+            .map(|(&x, &y)| {
+                (0..P::PARTS)
+                    .filter(|&q| part(x, q).to_bits() != part(y, q).to_bits())
+                    .count()
+            })
             .sum();
     dz + f
 }
 
-/// Per n of 1, 2, 4 and 8, the view `with_tangents(n)` against the layout at the state: (entries of its Jacobian
-/// that differ from `jacobian::<Octo>`'s, without and with threads; parts of dz and F of multisolver's `newton_step`
-/// on it that differ from `Shooting::newton_step::<Octo>`'s, with threads), usize::MAX for an error
-fn compare_view<E: Equations<B>, const B: usize>(sh: &Shooting<E, B>, z8: &[Vec<f64>]) -> [(usize, usize, usize); 4] {
-    let z = parts(z8);
-    let one = [false, true].map(|par| sh.jacobian::<Octo>(&z, par).unwrap());
-    let step = sh.newton_step::<Octo>(&z, true).unwrap();
+/// Per n of 1, 2, 4 and 8, the view `with_tangents(n)` against the layout in P at the state's first `P::PARTS` parts:
+/// (entries of its Jacobian that differ from `jacobian::<P>`'s, without and with threads; parts of dz and F of
+/// multisolver's `newton_step` on it that differ from `Shooting::newton_step::<P>`'s, with threads), usize::MAX for
+/// an error
+fn compare_view<P: Precision<Native>, E: Equations<B>, const B: usize>(
+    sh: &Shooting<E, B>,
+    z8: &[Vec<f64>],
+) -> [(usize, usize, usize); 4]
+where
+    for<'a> WithTangents<'a, E, B>: Problem<P>,
+{
+    let z = parts(&z8[..P::PARTS]);
+    let one = [false, true].map(|par| sh.jacobian::<P>(&z, par).unwrap());
+    let step = sh.newton_step::<P>(&z, true).unwrap();
     [1, 2, 4, 8].map(|n| {
         let v = sh.with_tangents(n).unwrap();
         assert_eq!(v.tangents(), n);
         let jac = |par: bool| {
-            Problem::<Octo>::jacobian(&v, &z, par).map_or(usize::MAX, |j| entries_differ(&one[par as usize], &j))
+            Problem::<P>::jacobian(&v, &z, par).map_or(usize::MAX, |j| entries_differ(&one[par as usize], &j))
         };
-        let st =
-            multisolver::newton::newton_step::<Octo, _>(&v, &z, true).map_or(usize::MAX, |s| steps_differ(&step, &s));
+        let st = multisolver::newton::newton_step::<P, _>(&v, &z, true).map_or(usize::MAX, |s| steps_differ(&step, &s));
         (jac(false), jac(true), st)
     })
 }
 
 /// Pass, written before the first run: on `Cylinder`, the projected planted problem and the planted problem without
 /// its theta coupling declared pointwise, at states perturbed by 1e-3, the view `with_tangents(n)` for n = 1, 2, 4 and
-/// 8 has `jacobian::<Octo>`'s Jacobian in every part of every entry, with and without threads, and multisolver's
-/// `newton_step` on it gives `Shooting::newton_step::<Octo>`'s dz and F in every part (0 differ in each count); n = 0,
-/// 3, 5 and 16 are errors.
+/// 8 has in double-, quad- and octo-double `jacobian`'s Jacobian in every part of every entry, with and without
+/// threads, and multisolver's `newton_step` on it gives `Shooting::newton_step`'s dz and F in every part (0 differ in
+/// each count); n = 0, 3, 5 and 16 are errors.
 #[test]
 fn with_tangents_is_the_layout_bitwise() {
     let (cy, zc) = cylinder();
@@ -247,73 +259,78 @@ fn with_tangents_is_the_layout_bitwise() {
     let (pl, zl) = Planted::<2>::shooting_of(Planted::with_coupling(false), &[0.0, 0.5, 1.0, 1.5, 2.0], 30, 1e-32);
     let pw = as_pointwise(pl);
     let zw = widen(&perturbed(&zl, 1e-3), 8);
-    let c = compare_view(&cy, &zc);
-    let p = compare_view(&pr, &zp);
-    let w = compare_view(&pw, &zw);
     let refused = [0, 3, 5, 16].map(|n| cy.with_tangents(n).is_err());
-    println!(
-        "n = 1, 2, 4, 8: (J entries that differ serial, threaded; Newton step parts that differ): cylinder {c:?}, \
-         projected planted {p:?}, pointwise planted {w:?}; n = 0, 3, 5, 16 refused {refused:?}"
-    );
-    assert_eq!(
-        (c, p, w),
-        ([(0, 0, 0); 4], [(0, 0, 0); 4], [(0, 0, 0); 4]),
-        "the view is not the layout"
-    );
+    println!("n = 1, 2, 4, 8: (J entries that differ serial, threaded; Newton step parts that differ)");
+    macro_rules! view {
+        ($($p:ty),*) => {$(
+            let c = compare_view::<$p, _, 1>(&cy, &zc);
+            let p = compare_view::<$p, _, 2>(&pr, &zp);
+            let w = compare_view::<$p, _, 2>(&pw, &zw);
+            let name = stringify!($p);
+            println!("{name}: cylinder {c:?}, projected planted {p:?}, pointwise planted {w:?}");
+            assert_eq!((c, p, w), ([(0, 0, 0); 4], [(0, 0, 0); 4], [(0, 0, 0); 4]), "{name}: the view is not the layout");
+        )*};
+    }
+    view!(Double, Quad, Octo);
+    println!("n = 0, 3, 5, 16 refused {refused:?}");
     assert_eq!(refused, [true; 4], "a count of tangents without lanes was taken");
 }
 
 /// The control of `with_tangents_is_the_layout_bitwise` (feature `mutate`): with each evaluation's columns read one
 /// tangent early (`Control::TangentShift`), the view's Jacobian, with and without threads, and its Newton step differ
-/// from the layout's on `Cylinder` for every n, one tangent included. A step that fails counts as differing: n = 1
-/// and 2 do, at a zero pivot of the LU.
+/// from the layout's on `Cylinder` for every n in double-, quad- and octo-double, one tangent included. A step that
+/// fails counts as differing: n = 1 and 2 do, at a zero pivot of the LU.
 #[cfg(feature = "mutate")]
 #[test]
 fn with_tangents_control_shift() {
     let (mut cy, zc) = cylinder();
     cy.set_control(multishoot::control::Control::TangentShift);
-    let c = compare_view(&cy, &zc);
-    println!("control, tangents shifted: n = 1, 2, 4, 8: {c:?}");
+    let c = [
+        compare_view::<Double, _, 1>(&cy, &zc),
+        compare_view::<Quad, _, 1>(&cy, &zc),
+        compare_view::<Octo, _, 1>(&cy, &zc),
+    ];
+    println!("control, tangents shifted: (Double, Quad, Octo) at n = 1, 2, 4, 8: {c:?}");
     assert!(
-        c.iter().all(|&(a, b, s)| a > 0 && b > 0 && s > 0),
+        c.iter().flatten().all(|&(a, b, s)| a > 0 && b > 0 && s > 0),
         "control did not fire as written: {c:?}"
     );
 }
 
-/// Seconds of the octo-double Jacobian on the cylinder and on the projected planted problem with one, two, four and
-/// eight tangents per evaluation, serial (the best of three each); reported, not asserted
+/// Seconds of the Jacobian in double-, quad- and octo-double on the cylinder and on the projected planted problem with
+/// one, two, four and eight tangents per evaluation, serial (the best of five each, the counts taken in turn), and the
+/// change in time against one tangent; reported, not asserted
 #[test]
 #[ignore]
 fn jacobian_tangents_timing() {
     fn run<E: Equations<B>, const B: usize>(name: &str, sh: &Shooting<E, B>, z8: &[Vec<f64>]) {
-        let z = parts(z8);
-        let time = |f: &dyn Fn()| {
-            (0..3)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    f();
-                    t.elapsed().as_secs_f64()
-                })
-                .fold(f64::MAX, f64::min)
-        };
-        let one = time(&|| {
-            sh.jacobian::<Octo>(&z, false).unwrap();
-        });
-        let t2 = time(&|| {
-            sh.jacobian_tangents::<Octo, Oun<2>>(&z, false).unwrap();
-        });
-        let t4 = time(&|| {
-            sh.jacobian_tangents::<Octo, Oun<4>>(&z, false).unwrap();
-        });
-        let t8 = time(&|| {
-            sh.jacobian_tangents::<Octo, Oun<8>>(&z, false).unwrap();
-        });
-        println!(
-            "{name}, serial: one tangent {one:.3} s; two {t2:.3} s ({:.2}x), four {t4:.3} s ({:.2}x), eight {t8:.3} s ({:.2}x)",
-            one / t2,
-            one / t4,
-            one / t8
-        );
+        macro_rules! lanes {
+            ($p:ty, $one:ty, $many:ident) => {{
+                let z = parts(&z8[..<$p as Precision<Native>>::PARTS]);
+                let forms: [&dyn Fn(); 4] = [
+                    &|| drop(sh.jacobian_tangents::<$p, $one>(&z, false).unwrap()),
+                    &|| drop(sh.jacobian_tangents::<$p, $many<2>>(&z, false).unwrap()),
+                    &|| drop(sh.jacobian_tangents::<$p, $many<4>>(&z, false).unwrap()),
+                    &|| drop(sh.jacobian_tangents::<$p, $many<8>>(&z, false).unwrap()),
+                ];
+                let mut best = [f64::MAX; 4];
+                for _ in 0..5 {
+                    for (b, f) in best.iter_mut().zip(&forms) {
+                        let t = std::time::Instant::now();
+                        f();
+                        *b = b.min(t.elapsed().as_secs_f64());
+                    }
+                }
+                let change = best.map(|t| 100.0 * (t / best[0] - 1.0));
+                println!(
+                    "{name}, {}, serial: one tangent {:.4} s; two {:.4} s ({:+.1}%), four {:.4} s ({:+.1}%), eight {:.4} s ({:+.1}%)",
+                    stringify!($p), best[0], best[1], change[1], best[2], change[2], best[3], change[3]
+                );
+            }};
+        }
+        lanes!(Double, Du, Dun);
+        lanes!(Quad, Qu, Qun);
+        lanes!(Octo, Ou, Oun);
     }
     let (cy, zc) = cylinder();
     run("cylinder (M 8)", &cy, &zc);
