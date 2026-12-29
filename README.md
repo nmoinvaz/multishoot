@@ -213,8 +213,8 @@ system is square when NL + NR = NF with one extra row per global.
 |---|---|
 | `Shooting::residual::<P>` | F(z) in the precision P, each block on its own rayon task under `par` |
 | `Shooting::jacobian::<P>` | the exact Jacobian dF/dz by forward-mode duals over the residual's code, as column-major part arrays; at `Quad` and `Octo`, four columns per evaluation (`jacobian_tangents` with `Qun<4>`, `Oun<4>`), with the one-tangent bits |
-| `Shooting::jacobian_tangents::<P, T>` | `jacobian`, bit for bit, from lanes with N tangents (multidouble's `Oun<N>`): one block evaluation for up to N columns |
-| `Shooting::with_tangents` | the layout as an octo-double `Problem` (`WithTangents`) whose Jacobian is `jacobian_tangents` at 1, 2, 4 or 8 tangents |
+| `Shooting::jacobian_tangents::<P, T>` | `jacobian`, bit for bit, from lanes with N tangents (multidouble's `Dun<N>`, `Qun<N>`, `Oun<N>`): one block evaluation for up to N columns |
+| `Shooting::with_tangents` | the layout as a `Problem` (`WithTangents`) in double-, quad- or octo-double whose Jacobian is `jacobian_tangents` at 1, 2, 4 or 8 tangents |
 | `Shooting::jacobian_sub::<P>`, `residual_sub::<P>` | `J[rows, cols]` and `F[rows]`, bit for bit, from only the evaluations that reach them |
 | `Shooting::jvp::<P>` | J v and F together, one dual pass per block, without the Jacobian |
 | `Shooting::taylor_check::<P>` | each block's truncation error, estimated from the residual with every step halved |
