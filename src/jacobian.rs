@@ -22,6 +22,7 @@ use multidouble::simd::Native;
 use multisolver::Problem;
 use rayon::prelude::*;
 use std::any::TypeId;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A row's factor of the Jacobian's scaling in P and its product by +0
 pub(crate) type RowFactor<P> = (<P as Precision<Native>>::Scalar, <P as Precision<Native>>::Scalar);
@@ -80,6 +81,53 @@ pub enum Seed {
 }
 
 impl<E: Equations<B>, const B: usize> Shooting<E, B> {
+    /// `map_items` over evaluations of the blocks' columns, `block` giving an item's block, with at most
+    /// `in_flight[b]` of block b's under way at a time. A capped block's evaluations are taken in order by that many
+    /// tasks, each going on to the next one left, so a costly one does not hold up the others.
+    pub(crate) fn map_columns<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        par: bool,
+        block: impl Fn(&T) -> usize,
+        f: impl Fn(&T) -> R + Sync + Send,
+    ) -> Vec<R> {
+        let blocks: Vec<usize> = items.iter().map(block).collect();
+        let cap = |b: usize| self.in_flight.get(b).copied().unwrap_or(0);
+        if !par || blocks.iter().all(|&b| cap(b) == 0) {
+            return map_items(items, par, f);
+        }
+        // the queues: one item alone, or a capped block's items, shared by as many tasks as its cap
+        let mut queues: Vec<(Vec<usize>, AtomicUsize)> = Vec::new();
+        let mut queue_of: Vec<Option<usize>> = vec![None; self.k() + 1];
+        let mut tasks: Vec<usize> = Vec::new();
+        for (i, &b) in blocks.iter().enumerate() {
+            let c = cap(b);
+            if let (true, Some(q)) = (c > 0, queue_of[b]) {
+                queues[q].0.push(i);
+                if queues[q].0.len() <= c {
+                    tasks.push(q);
+                }
+                continue;
+            }
+            if c > 0 {
+                queue_of[b] = Some(queues.len());
+            }
+            tasks.push(queues.len());
+            queues.push((vec![i], AtomicUsize::new(0)));
+        }
+        let run = |&q: &usize| {
+            let (left, next) = &queues[q];
+            let mut done = Vec::new();
+            while let Some(&i) = left.get(next.fetch_add(1, Ordering::Relaxed)) {
+                done.push((i, f(&items[i])));
+            }
+            done
+        };
+        let mut out: Vec<(usize, R)> = map_items(&tasks, true, run).into_iter().flatten().collect();
+        out.sort_unstable_by_key(|&(i, _)| i);
+        out.into_iter().map(|(_, r)| r).collect()
+    }
+
     /// The Jacobian's column tasks: (block, seed), every point of every input field of every block (one task per
     /// field for a pointwise problem), then its globals.
     pub fn jac_tasks(&self) -> Vec<(usize, Seed)> {
@@ -202,7 +250,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let tasks = self.jac_tasks();
         let prep = self.prep(z)?;
         let column = |t: &(usize, Seed)| self.jac_column::<P>(z, &g, &prep, *t);
-        let cols: Vec<Vec<P::Scalar>> = map_items(&tasks, par, column);
+        let cols: Vec<Vec<P::Scalar>> = self.map_columns(&tasks, par, |t| t.0, column);
         self.assemble::<P>(&tasks, &cols)
     }
 
@@ -242,7 +290,11 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         }
         let eval =
             |(b, seeds): &(usize, Vec<Seed>)| self.jac_columns_tangents::<P, T>(z, &g, &prep, *b, seeds, controls);
-        let cols: Vec<Vec<P::Scalar>> = map_items(&groups, par, eval).into_iter().flatten().collect();
+        let cols: Vec<Vec<P::Scalar>> = self
+            .map_columns(&groups, par, |g| g.0, eval)
+            .into_iter()
+            .flatten()
+            .collect();
         self.assemble::<P>(&tasks, &cols)
     }
 
