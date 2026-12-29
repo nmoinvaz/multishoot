@@ -32,8 +32,8 @@
 //! away.
 //!
 //! The solves apply D through a [`Derivative`]: the double-double matrix the factors were formed from ([`DMat`]), the
-//! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), or the caller's own, which
-//! may form the refinement residual on its own threads. The f64 lanes solve by the factors' hi parts, or by the
+//! same with the remainders of its entries on the quad- and octo-double lanes ([`DMatC`]), either of them on a team's
+//! threads ([`OnTeam`]), or the caller's own. The f64 lanes solve by the factors' hi parts, or by the
 //! double-double factors and round ([`PeriodicLu::f64_dd`]).
 //!
 //! The lanes' constants that are not exact in double-double (1/k, the coefficients of a change of variable) enter
@@ -43,13 +43,15 @@
 use crate::control::Control;
 use crate::lane::{BaseLane, DMat, Dc, Lane, DV, OV, QV};
 use crate::mode::Rate;
-use crate::periodic::DMatC;
+use crate::periodic::{DMatC, DMatRef};
+use crate::team::{Slots, Team};
 use multidouble::dd::DD;
 use multidouble::field::{FieldSolve, Fl};
 use multidouble::linalg::{ld_for, DDLu};
 use multidouble::native::F8;
 use rayon::prelude::*;
 use std::any::Any;
+use std::cell::RefCell;
 
 /// Refinement steps of a periodic solve: `qd` for quad-double values and jets, `od` for octo-double ones, one more
 /// for a tangent, whose first solve leaves out the matrix's derivative. With factors to double-double each step
@@ -95,6 +97,83 @@ impl<const B: usize> Derivative<B> for DMatC<B> {
     #[inline(always)]
     fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
         DMatC::<B>::apply(self, f)
+    }
+}
+
+impl<const B: usize> Derivative<B> for DMatRef<'_, B> {
+    #[inline(always)]
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        DMatRef::<B>::apply(self, f)
+    }
+}
+
+/// A derivative whose lane vectors can be formed apart, for [`OnTeam`]
+pub trait LaneDerivative<const B: usize>: Derivative<B> {
+    /// lane vector b of `apply(f)`, bit for bit
+    fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T;
+}
+
+impl<const B: usize> LaneDerivative<B> for DMat<B> {
+    #[inline(always)]
+    fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T {
+        DMat::<B>::apply_lane(self, b, f)
+    }
+}
+
+impl<const B: usize> LaneDerivative<B> for DMatC<B> {
+    #[inline(always)]
+    fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T {
+        self.view().apply_lane(b, f)
+    }
+}
+
+impl<const B: usize> LaneDerivative<B> for DMatRef<'_, B> {
+    #[inline(always)]
+    fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T {
+        DMatRef::<B>::apply_lane(self, b, f)
+    }
+}
+
+/// The derivative d with its products and refinement residuals on the quad- and octo-double lanes formed by a team,
+/// one job per lane vector, bit for bit d's. The other lanes' products are too short to share and are d's own.
+///
+/// The solves of an endpoint series follow one another, so a series that is evaluated alone, as in a residual, has no
+/// other work for the threads. One team serves one evaluation at a time: `OnTeam` is not `Sync`, and evaluations that
+/// run together, as a Jacobian's columns do, each need a team of their own.
+pub struct OnTeam<'a, D> {
+    pub d: &'a D,
+    pub team: &'a RefCell<Team>,
+}
+
+impl<D> OnTeam<'_, D> {
+    /// the field whose lane vector b is f(b), each formed by one job
+    fn lanes<T: Lane, const B: usize>(&self, f: impl Fn(usize) -> T + Sync) -> Fl<T, B> {
+        let out = Slots::new(B, T::zero());
+        // SAFETY: job b writes slot b alone
+        self.team.borrow_mut().run(B, &|b| unsafe { out.set(b, f(b)) });
+        // SAFETY: the run that wrote the slots has returned
+        Fl(std::array::from_fn(|b| unsafe { out.get(b) }))
+    }
+}
+
+impl<D: LaneDerivative<B> + Sync, const B: usize> Derivative<B> for OnTeam<'_, D> {
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        if !DMatC::<B>::wide::<T>() {
+            return self.d.apply(f);
+        }
+        let d = self.d;
+        self.lanes(|b| d.apply_lane(b, f))
+    }
+
+    fn residual<T: Lane>(&self, rhs: &Fl<T, B>, kappa: &Fl<T, B>, omega: T, f: &Fl<T, B>, rate: Rate) -> Fl<T, B> {
+        if !DMatC::<B>::wide::<T>() {
+            return self.d.residual(rhs, kappa, omega, f, rate);
+        }
+        let d = self.d;
+        self.lanes(|b| {
+            let df = Fl::<T, 1>([d.apply_lane(b, f) * omega]);
+            rhs.0[b] - (rate.shift(&Fl::<T, 1>([f.0[b]]), df).0[0] + kappa.0[b] * f.0[b])
+        })
     }
 }
 

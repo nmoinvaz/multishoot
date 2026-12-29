@@ -1,5 +1,6 @@
 //! The periodic solves of a series at a singular end (`series::PeriodicLu`) on planted systems in every lane type, with
-//! the derivative's remainders (`DMatC`) and a caller's own refinement residual, the f64 lanes by the double-double
+//! the derivative's remainders (`DMatC`), a caller's own refinement residual and one formed by a team's threads
+//! (`OnTeam`), the f64 lanes by the double-double
 //! factors (`f64_dd`), and a series at a regular singular point with coefficients periodic in theta against its closed
 //! form, alone and as the left end of a boundary-value problem solved by Newton's method.
 mod common;
@@ -11,8 +12,11 @@ use multidouble::native::{Dun, Oun, Qun, F8};
 use multidouble::od::OD;
 use multishoot::lane::{BaseLane, DMat, Dc, Dtn, Du, Fu, Fun, Jet, Lane, OJet, Ou, QJet, Qu, DV, OV, QV};
 use multishoot::periodic::{dmat, dmat_c, sin_cos_grid, DMatC, Parity};
-use multishoot::series::{Derivative, PeriodicLu, Refine};
+use multishoot::series::{Derivative, LaneDerivative, OnTeam, PeriodicLu, Refine};
+use multishoot::team::Team;
 use multishoot::{Fl, Rate, DD};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 const B: usize = 2;
 const M: usize = 8 * B;
@@ -329,6 +333,149 @@ fn residual_by_lane_vector_control_off_differs() {
     let r = [by_lane_differs::<OV>(true), by_lane_differs::<Ou>(true)];
     println!("control, residual off: parts that differ (OV, Ou): {r:?}");
     assert!(r.iter().all(|x| x.0 > 0), "control did not fire: {r:?}");
+}
+
+/// A `DMatC` whose lane vectors are formed apart, with two hooks: `off` adds 2^-200 of f to each (the control of the
+/// bits), and with `pair` each waits up to 2 s for another one to be under way
+struct Watched<'a> {
+    dc: &'a DMatC<B>,
+    off: bool,
+    pair: Option<&'a Pair>,
+}
+
+/// lane vectors under way, and whether two ever were
+#[derive(Default)]
+struct Pair {
+    now: AtomicUsize,
+    met: AtomicBool,
+}
+
+impl Derivative<B> for Watched<'_> {
+    fn apply<T: Lane>(&self, f: &Fl<T, B>) -> Fl<T, B> {
+        self.dc.apply(f)
+    }
+}
+
+impl LaneDerivative<B> for Watched<'_> {
+    fn apply_lane<T: Lane>(&self, b: usize, f: &Fl<T, B>) -> T {
+        if let Some(p) = self.pair {
+            let t = std::time::Instant::now();
+            if p.now.fetch_add(1, SeqCst) == 1 {
+                p.met.store(true, SeqCst);
+            }
+            while !p.met.load(SeqCst) && t.elapsed() < std::time::Duration::from_secs(2) {
+                std::thread::yield_now();
+            }
+            p.now.fetch_sub(1, SeqCst);
+        }
+        let df = self.dc.apply_lane(b, f);
+        if self.off {
+            df + f.0[b].muls(DD::from_f64(2f64.powi(-200)))
+        } else {
+            df
+        }
+    }
+}
+
+/// The parts that differ in any bit between the derivatives a and b: [of the product, of the solve on the planted
+/// system of `planted_solve` at the rate]
+fn derivatives_differ<T: Probe>(rate: Rate, a: &impl Derivative<B>, b: &impl Derivative<B>) -> [usize; 2] {
+    let parity = Parity::Odd;
+    let np = T::parts().len();
+    let ts: Vec<Fl<DV, B>> = (0..np)
+        .map(|p| field::<B>(|j| sc(parity, j, 1).0.mul_f(0.1 * (p + 1) as f64)))
+        .collect();
+    let rhs =
+        T::make(&field::<B>(|j| sc(parity, j, 1).1 + DD::from_f64(0.2)), &ts) / Fl::<T, B>::splat(DD::from_f64(3.0));
+    let kappa = T::make(&field::<B>(|j| DD::from_f64(2.0) + sc(parity, j, 2).0.mul_f(0.3)), &ts)
+        / Fl::<T, B>::splat(DD::from_f64(7.0));
+    let omega = scalar::<T>(1.3, 0.7);
+    let kv = kappa.val();
+    let kd: Vec<DD> = (0..M).map(|i| kv.get(i)).collect();
+    let lu = PeriodicLu::factor_rate(&dmat::<B>(parity), omega.val().lane(0), &kd, rate).unwrap();
+    let differ = |x: Fl<T, B>, y: Fl<T, B>| -> usize {
+        (0..=np)
+            .map(|p| {
+                let (x, y) = (T::get(&x, p), T::get(&y, p));
+                x.iter().zip(&y).filter(|(p, q)| !same_od(p, q)).count()
+            })
+            .sum()
+    };
+    [
+        differ(a.apply(&rhs), b.apply(&rhs)),
+        differ(lu.solve(a, omega, &kappa, &rhs), lu.solve(b, omega, &kappa, &rhs)),
+    ]
+}
+
+/// `OnTeam` on a team of two threads gives the products and the solves of its derivative bit for bit: over a `DMatC`,
+/// its view (`DMatRef`) and a `DMat`, at rate zero in every lane (the wide ones on the team, the others passed on), at
+/// a real rate and at a complex one in the lanes with tangents. Pass: no part differs in any bit.
+#[test]
+fn on_team_is_the_derivative_bitwise() {
+    let (dc, d) = (dmat_c::<B>(Parity::Odd), dmat::<B>(Parity::Odd));
+    let view = dc.view();
+    let team = RefCell::new(Team::new(1));
+    macro_rules! differ {
+        ($rate:expr; $($t:ty),*) => {
+            [$((
+                stringify!($t),
+                [
+                    derivatives_differ::<$t>($rate, &dc, &OnTeam { d: &dc, team: &team }),
+                    derivatives_differ::<$t>($rate, &view, &OnTeam { d: &view, team: &team }),
+                    derivatives_differ::<$t>($rate, &d, &OnTeam { d: &d, team: &team }),
+                ],
+            )),*]
+        };
+    }
+    let zero = differ!(Rate::ZERO; DV, QV, OV, Du, Qu, Ou, Dun<2>, Qun<2>, Oun<2>, Dc, Jet<4>, QJet<4>, OJet<4>, Fu, Fun<2>, Dtn<2>);
+    let real = differ!(Rate::new(DD::from_f64(0.37), DD::ZERO); Du, Qu, Ou, Qun<2>, Oun<2>, Dc);
+    let complex = differ!(Rate::new(DD::from_f64(0.37), DD::from_f64(0.81)); Dc, Qun<2>, Oun<2>);
+    println!("parts that differ: rate zero {zero:?}, real {real:?}, complex {complex:?}");
+    assert!(zero.iter().chain(&real).chain(&complex).all(|x| x.1 == [[0; 2]; 3]));
+}
+
+/// The control of `on_team_is_the_derivative_bitwise`: lane vectors off by 2^-200 of the field must change the octo-
+/// double products and, on a count of their own, the solves, so that both read the lane vectors the team forms.
+#[test]
+fn on_team_control_off_differs() {
+    let dc = dmat_c::<B>(Parity::Odd);
+    let team = RefCell::new(Team::new(1));
+    let off = Watched {
+        dc: &dc,
+        off: true,
+        pair: None,
+    };
+    let on = OnTeam { d: &off, team: &team };
+    let r = [
+        derivatives_differ::<OV>(Rate::ZERO, &dc, &on),
+        derivatives_differ::<Ou>(Rate::ZERO, &dc, &on),
+        derivatives_differ::<Oun<2>>(Rate::new(DD::from_f64(0.37), DD::ZERO), &dc, &on),
+    ];
+    println!("control, lane vectors off: parts that differ [product, solve] (OV, Ou, Oun<2> at a rate) {r:?}");
+    assert!(r.iter().flatten().all(|&x| x > 0), "control did not fire: {r:?}");
+}
+
+/// The lane vectors are formed at the same time. Pass: with one helper beside the caller, two of a solve's lane
+/// vectors, each waiting up to 2 s for the other, are under way together. Control, which must fail: with no helper
+/// they never are.
+#[test]
+fn on_team_forms_lane_vectors_together() {
+    let dc = dmat_c::<B>(Parity::Odd);
+    let met = |helpers: usize| {
+        let (team, pair) = (RefCell::new(Team::new(helpers)), Pair::default());
+        let d = Watched {
+            dc: &dc,
+            off: false,
+            pair: Some(&pair),
+        };
+        let f = Fl::<OV, B>::splat(DD::ONE);
+        OnTeam { d: &d, team: &team }.apply(&f);
+        pair.met.load(SeqCst)
+    };
+    let (one, none) = (met(1), met(0));
+    println!("two lane vectors under way together: one helper {one}, none {none}");
+    assert!(one, "the lane vectors were formed one after the other");
+    assert!(!none, "control: they met without a helper");
 }
 
 /// the f64 parts of an f64 lane's solve (value, then tangents) that differ from the double-double factors' solves of
