@@ -285,7 +285,8 @@ precision reads its leading parts, so the projected rows are exact to the precis
 |---|---|
 | `PeriodicLu` | the factors of ω D + diag κ at the double-double values, the preconditioner of one order of a series at a singular end, with those of a mode matrix's rate |
 | `PeriodicLu::solve` | that order's system in the lane's own arithmetic: refined in quad- and octo-double, a tangent (one, several, complex or f64) by the differentiated system, a jet order by order, the t-derivative ω D shifted by the rate; the f64 lanes by the double-double factors with `f64_dd` |
-| `Derivative` | the D a solve applies: `DMat`, `DMatC` with its remainders on the quad- and octo-double lanes, or the caller's own, which may form the refinement residual on its own threads |
+| `Derivative` | the D a solve applies: `DMat`, `DMatC` or its view `DMatRef` with the remainders on the quad- and octo-double lanes, or the caller's own |
+| `OnTeam`, `LaneDerivative` | a derivative whose quad- and octo-double products and refinement residuals a `team::Team` forms, one job per lane vector, bit for bit the derivative's: for a series that is evaluated alone |
 | `PeriodicLu::solve_at`, `Refine` | `solve` for one jet order alone, bit for bit, for a series formed one order at a time; the refinement steps |
 | `series_lus` | the factors of every order's ω D + diag κ_k, k = 0..=K, from ω D formed once |
 | `PeriodicLu::factor_f64`, `series_lus_f64` | the same factored in f64, each solve refined in the lane's own arithmetic: for an evaluation that solves with each factorization a few times, such as a residual |
