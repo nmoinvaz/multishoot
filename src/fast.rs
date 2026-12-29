@@ -14,7 +14,7 @@
 //! system augmented by one copy of the global per group, without forming the dense matrix, and solves in
 //! double-double with the f64 factors. It needs one global and one extra row on the left data, the global and node 0.
 use crate::equations::Equations;
-use crate::jacobian::{map_items, Seed};
+use crate::jacobian::Seed;
 use crate::lane::{Dtn, Lane, DV};
 use crate::mode::Rate;
 use crate::shooting::Shooting;
@@ -208,7 +208,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
         let g = self.globals::<Double>(z);
         let prep = self.prep(z)?;
         let one = |gr: &Vec<(usize, Seed)>| self.jac_columns_f64::<T>(z, &g, &prep, gr);
-        let cols: Vec<Vec<Vec<f64>>> = map_items(groups, par, one);
+        let cols: Vec<Vec<Vec<f64>>> = self.map_columns(groups, par, |gr| gr[0].0, one);
         Ok(cols.into_iter().flatten().collect())
     }
 
@@ -307,7 +307,11 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
                 }
             }
         };
-        let cols: Vec<Column> = map_items(&units, par, one).into_iter().flatten().collect();
+        let cols: Vec<Column> = self
+            .map_columns(&units, par, |u| u.1[0].0, one)
+            .into_iter()
+            .flatten()
+            .collect();
         let tasks = units.into_iter().flat_map(|u| u.1).collect();
         Ok((tasks, cols))
     }
@@ -623,7 +627,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             .collect();
         // every block's columns before the factorization, which asks for the blocks in turn
         let column = |t: &(usize, Seed)| self.jac_column_at::<Double>(z, &g, &prep, steps, *t);
-        let cols: Vec<Vec<DD>> = map_items(&tasks, par, column);
+        let cols: Vec<Vec<DD>> = self.map_columns(&tasks, par, |t| t.0, column);
         let mut by_block: Vec<Vec<usize>> = vec![Vec::new(); self.k() + 1];
         for (i, t) in tasks.iter().enumerate() {
             by_block[t.0].push(i);

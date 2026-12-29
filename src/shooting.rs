@@ -83,6 +83,11 @@ pub struct Shooting<E: Equations<B>, const B: usize> {
     /// of a branch takes) move by its tangent rather than form again ([`crate::jet::JetSession::tangent_from`]).
     /// None, the default, forms every order again, with `residual_jet`'s bits.
     pub jet_tangent_from: Option<usize>,
+    /// The most evaluations of block b's columns under way at a time, at index b, when a Jacobian or a mode matrix is
+    /// formed on threads; 0, or no entry, sets no limit. Each evaluation holds its own series, so a limit on an
+    /// endpoint block with a long one bounds the peak memory by it rather than by the number of threads. The matrix
+    /// keeps its bits. Empty by default.
+    pub in_flight: Vec<usize>,
     #[cfg(feature = "mutate")]
     pub(crate) control: crate::control::Control,
 }
@@ -111,6 +116,7 @@ impl<E: Equations<B>, const B: usize> Shooting<E, B> {
             row_scale: Vec::new(),
             projected: Vec::new(),
             jet_tangent_from: None,
+            in_flight: Vec::new(),
             #[cfg(feature = "mutate")]
             control: crate::control::Control::None,
         }
