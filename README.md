@@ -179,6 +179,26 @@ The coefficients of a series are accurate to about eps times the series' size, n
 `c_k` grows about threefold per order (order k of N is a cancelling convolution), and what a step uses, `sum |dc_k| h^k`,
 stays within roundoff of `sum |c_k| h^k`.
 
+### Closed orbits
+
+For an autonomous system `y' = f(y)` that the caller evaluates and linearizes, such as a partial differential equation on a
+grid: the orbit that returns to itself, or to its negative after half a period, with the time unknown. The modules know
+nothing of the problem, and all arithmetic is double-double.
+
+| Item | What it does |
+|---|---|
+| `flow::Flow` | the caller's side: `rhs` gives f(y) and what its linearization reads, `tangent` applies the linearization to vectors of eight tangents |
+| `flow::Stepper::evolve`, `StepOpts` | adaptive steps of order 8 (DOP853), also bounded by the spectral radius of f' at both ends of a step (`stable`), which keeps the fast modes of a stiff system from growing in the matrix of the steps |
+| `Stepper::replay`, `linearize`, `Steps` | given steps taken again, bit for bit, and their exact derivative in the start and in the time |
+| `orbit::Pieces`, `Uniform` | the orbit in pieces, each with its own flow, and the linear map from the end of one to the start of the next: a change of grid, or the symmetry that closes the orbit |
+| `orbit::ClosedOrbit::solve`, `OrbitOpts` | Newton's method for the starts of the pieces and the time, on multisolver's damped loop; the time steps and the phase condition are chosen anew until the iterate is near |
+| `ClosedOrbit` | the equations as a `Problem`, for multisolver's other solvers, and `factors`, their Newton matrix with the pieces eliminated |
+
+The method's published coefficients have 30 digits, which meet its order conditions to 3e-29. `scripts/dop853.py` refines
+them until the conditions hold beyond double-double.
+
+![Three open pieces of a start closing into the orbit, and the error of its return falling to 1e-30 with the coefficients in full and stopping at 1e-16 with them in f64](docs/figures/orbit.svg)
+
 ### The layout
 
 | Item | What it does |
@@ -563,6 +583,9 @@ cd lean && lake exe cache get && lake build
 4. W. Gautschi, "Computational aspects of three-term recurrence relations", SIAM Rev. 9(1), 24–82, 1967,
    [doi:10.1137/1009002](https://doi.org/10.1137/1009002). Minimal solutions of a recurrence, which forward recursion
    loses, and which a singular end's series in the Moebius variable no longer is.
+5. E. Hairer, S. P. Nørsett and G. Wanner, *Solving Ordinary Differential Equations I*, 2nd ed., Springer, Berlin, 1993,
+   sec. II.10, [doi:10.1007/978-3-540-78862-1](https://doi.org/10.1007/978-3-540-78862-1). The method DOP853 of the
+   closed orbits' steps.
 
 ## Related crates
 

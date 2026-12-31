@@ -6,7 +6,8 @@ publish = false
 description = "The data of the README's figures, from runs of multishoot on model problems"
 
 [dependencies]
-multishoot = { path = "../.." }
+# mutate: the closed-orbit figure runs the stepper on coefficients rounded to f64
+multishoot = { path = "../..", features = ["mutate"] }
 multidouble = "10.5.1"
 multisolver = "0.12.0"
 rayon = "1.10"

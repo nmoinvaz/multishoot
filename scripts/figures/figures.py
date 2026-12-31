@@ -1095,6 +1095,45 @@ def fast():
             "" if q == 0 else fmt_pct((r["ms"] - base) / base * 100)) for q, r in enumerate(runs)])
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# closed orbits
+
+
+def orbit():
+    t = load("orbit")
+    svg = Svg(W)
+    off, on = SERIES[1], SERIES[0]
+    y = caption(svg, 16, 22, "Three open pieces close into the orbit, and the time after which it returns comes out with it",
+                "Circle of tests/common/flows.rs: the orbit r = 1 returns as its negative after π. Three pieces, "
+                f"started {t['start_time'] / math.pi:.1f} π long together")
+    side, x0 = 250, 70
+    xm, ym = axes(svg, x0, y, side, side, (-1.6, 1.6), (-1.6, 1.6), "x", "y")
+    legend(svg, x0 + side, y - 10, [("start", off), ("found", on), ("its negative", NEUTRAL)])
+    for path in t["found"]:
+        svg.add(polyline([(xm(-a), ym(-b)) for a, b in path], NEUTRAL, 1.8))
+    for name, color, width in (("start", off, 1.8), ("found", on, 2.4)):
+        for path in t[name]:
+            pts = [(xm(a), ym(b)) for a, b in path]
+            svg.add(polyline(pts, color, width, dash="5 4" if name == "start" else None))
+            svg.add(dot(*pts[0], color, 4, f"{name}: a piece starts at ({path[0][0]:.2f}, {path[0][1]:.2f})"))
+    lx = x0 + side + 104
+    lw = W - lx - 54
+    top = math.log2(t["steps"][-1])
+    xm, ym = axes(svg, lx, y, lw, side, (4, top), (-30, -6), "steps over the half period", "error of the return", yfmt=exp_fmt,
+                  xfmt=lambda v: f"{2 ** int(v)}")
+    legend(svg, lx + lw, y - 10, [("coefficients in f64", off), ("full double-double", on)])
+    for key, color in (("rounded", off), ("full", on)):
+        pts = [(xm(math.log2(n)), ym(math.log10(e))) for n, e in zip(t["steps"], t[key])]
+        svg.add(polyline(pts, color, 2.0))
+        for (px, py), n, e in zip(pts, t["steps"], t[key]):
+            svg.add(dot(px, py, color, 3.2, f"{n} steps: {sci(e)}"))
+    better_hint(svg, lx, y, lw, side, "right", label="closer", reverse=True)
+    h = footnote(svg, [source(t), f"the time found is off π by {sci(abs(t['time_error']))}"], "", [], y + side + 40, REPO)
+    write("orbit", svg.finish(h))
+    table("closed orbit", ["steps", "full", "f64 coefficients"],
+          [(n, sci(a), sci(b)) for n, a, b in zip(t["steps"], t["full"], t["rounded"])])
+
+
 FIGURES = {
     "lanes": lanes,
     "solvers": solvers,
@@ -1109,6 +1148,7 @@ FIGURES = {
     "mode": mode,
     "periodic": periodic,
     "fast": fast,
+    "orbit": orbit,
 }
 
 if __name__ == "__main__":
