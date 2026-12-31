@@ -1,5 +1,6 @@
 //! Model problems with known solutions, and helpers, shared by the integration tests.
 #![allow(dead_code)]
+pub mod flows;
 pub mod probe;
 
 use multishoot::lane::{DMat, Lane, DV};

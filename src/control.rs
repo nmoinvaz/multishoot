@@ -289,3 +289,33 @@ pub enum StartControl {
     /// the sign iteration fed J0 with its entry (0, 1) scaled by 1 + 1e-3
     WrongJ0,
 }
+
+/// A deliberate error of the explicit steps ([`crate::flow::Stepper::set_control`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowControl {
+    /// none
+    None,
+    /// the method's coefficients rounded to f64, in the steps and in their linearization
+    CoefficientsF64,
+    /// the lengths of the steps rounded to f64
+    LengthF64,
+    /// every stage's tangent formed with the linearization at the first stage
+    FirstStage,
+    /// the derivative in the time without the stages' own motion, so that it is zero
+    NoTimeColumn,
+    /// the power iteration of the spectral radius from the last call's vectors alone
+    RadiusUntraced,
+    /// no step refused for the spectral radius at its end
+    RadiusAtStart,
+}
+
+/// A deliberate error of the closed orbit's equations ([`crate::orbit::ClosedOrbit::set_control`])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrbitControl {
+    /// none
+    None,
+    /// the last piece's join left out of the Jacobian, and kept in the residual
+    TangentUnjoined,
+    /// the plane of the phase condition kept as the start gives it, however far that is from the orbit
+    PhaseKept,
+}

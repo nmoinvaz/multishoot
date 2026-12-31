@@ -41,6 +41,10 @@
 //! * [`mode`]: the mode matrix, the linearization for perturbations growing at a complex rate, and its determinant,
 //!   whose zeros in the rate are counted by multisolver's argument principle;
 //! * [`periodic`]: collocation grids in the periodic variable and their derivative matrices;
+//! * [`flow`]: explicit steps of an autonomous system y' = f(y) that the caller evaluates and linearizes, such as a
+//!   partial differential equation on a grid, with the exact derivative of the steps in the start and in the time;
+//! * [`orbit`]: closed orbits of such a system, by multiple shooting around the orbit with the period unknown: the
+//!   solution returns to itself or to a mirror image of itself;
 //! * [`implicit`]: Taylor steps of an implicit second-order ODE, a polynomial in y'', with its root branch carried by
 //!   continuity and the places where dN/dy'' vanishes reported;
 //! * [`interp`]: trigonometric interpolation in any precision, between uniform grids or at any points, and grids
@@ -69,6 +73,7 @@ pub mod control;
 pub mod equations;
 pub mod family;
 pub mod fast;
+pub mod flow;
 pub mod implicit;
 pub mod interp;
 pub mod jacobian;
@@ -78,6 +83,7 @@ pub mod lane;
 pub mod locate;
 pub mod mobius;
 pub mod mode;
+pub mod orbit;
 pub mod periodic;
 pub mod plane;
 pub mod projected;
