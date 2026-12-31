@@ -5,7 +5,10 @@
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 
+use common::flows::{f as dd, Circle};
 use common::{perturbed, wave, Fnv, Planted, Rotor};
+use multishoot::control::FlowControl;
+use multishoot::flow::{StepOpts, Stepper, Steps};
 use multishoot::lane::{DMat, Dtn, Fu, Lane, Param, DV};
 use multishoot::multidouble::dd::split;
 use multishoot::multidouble::qd::QD;
@@ -17,7 +20,8 @@ use multishoot::multisolver::prec::{parts, widen};
 use multishoot::multisolver::quasi::QuasiOpts;
 use multishoot::multisolver::winding::WindOpts;
 use multishoot::multisolver::NewtonOpts;
-use multishoot::periodic::{dmat, sin_cos_grid, theta, Parity, Resampler};
+use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, Uniform};
+use multishoot::periodic::{dmat, sin_cos_grid, sin_cos_pi, theta, Parity, Resampler, PI};
 use multishoot::plane::{orthonormalize, JetSource, Jets, Plane, Real};
 use multishoot::table::{Opts, SeriesSource, Table};
 use multishoot::taylor::{plan_path, step_cost, taylor_path, taylor_step};
@@ -1255,13 +1259,99 @@ fn backend(dir: &str) {
     println!("backend {name} ({arch}): {:016x}", h.0);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Closed orbits
+
+/// the planted `Circle` in three pieces of its half period: the paths from a start off the orbit and from the solution,
+/// and the error of the return to -u after pi against the number of steps, with the method's coefficients as they are
+/// and rounded to f64
+fn orbit(dir: &str) {
+    let p = Uniform {
+        flow: Circle,
+        count: 3,
+        closing: Closing::Negative,
+    };
+    let start = Orbit {
+        starts: [1.35, 0.7, 1.25]
+            .iter()
+            .zip([0i64, 9, 15])
+            .map(|(&r, a)| {
+                let (s, c) = sin_cos_pi(a, 24);
+                vec![c.mul_f(r), s.mul_f(r)]
+            })
+            .collect(),
+        time: PI.mul_f(0.8),
+    };
+    let tight = StepOpts {
+        rtol: 1e-22,
+        atol: 1e-24,
+        ..StepOpts::default()
+    };
+    let (found, report) = ClosedOrbit::solve(
+        &p,
+        &start,
+        &OrbitOpts {
+            steps: tight,
+            ..OrbitOpts::default()
+        },
+    )
+    .unwrap();
+    assert!(report.converged);
+    let s = Stepper::new(&Circle, StepOpts::default());
+    let paths = |o: &Orbit| {
+        let part = o.time / dd(3.0 * 30.0);
+        let along = |u: &Vec<DD>| {
+            let mut v = vec![u.clone()];
+            for _ in 0..30 {
+                v.push(s.evolve(v.last().unwrap(), part).unwrap().end);
+            }
+            arr2(&v.iter().map(|u| vec![u[0].hi, u[1].hi]).collect::<Vec<_>>())
+        };
+        format!("[{}]", o.starts.iter().map(along).collect::<Vec<_>>().join(","))
+    };
+    let counts: Vec<usize> = (4..=13).map(|k| 1 << k).collect();
+    let errors = |c: FlowControl| {
+        let mut s = Stepper::new(&Circle, StepOpts::default());
+        s.set_control(c);
+        let e = |n: usize| {
+            let u = s.replay(&[DD::ONE, DD::ZERO], PI, &Steps::uniform(n));
+            (u[0] + DD::ONE).hi.abs().max(u[1].hi.abs())
+        };
+        counts.iter().map(|&n| e(n)).collect::<Vec<f64>>()
+    };
+    let (full, rounded) = (errors(FlowControl::None), errors(FlowControl::CoefficientsF64));
+    let fnorm: Vec<f64> = report
+        .newton
+        .iter()
+        .flat_map(|n| n.fnorm[..n.fnorm.len() - 1].to_vec())
+        .collect();
+    println!(
+        "orbit: time - pi = {:.1e}; errors {full:?} and {rounded:?}; max |F| {fnorm:?}",
+        (found.time - PI).hi
+    );
+    save(
+        dir,
+        "orbit",
+        obj(&[
+            ("start", paths(&start)),
+            ("found", paths(&found)),
+            ("start_time", num(start.time.hi)),
+            ("time_error", num((found.time - PI).hi)),
+            ("fnorm", arr(fnorm)),
+            ("steps", ints(counts)),
+            ("full", arr(full)),
+            ("rounded", arr(rounded)),
+        ]),
+    );
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap_or_else(|| "docs/figures/data".into());
     let only: Vec<String> = args.collect();
     let want = |n: &str| only.is_empty() || only.iter().any(|o| o == n);
     type Figure = (&'static str, fn(&str));
-    let figs: [Figure; 11] = [
+    let figs: [Figure; 12] = [
         ("backend", backend),
         ("layout", layout),
         ("taylor", taylor),
@@ -1273,6 +1363,7 @@ fn main() {
         ("mode", mode),
         ("periodic", periodic),
         ("fast", fast),
+        ("orbit", orbit),
     ];
     for (name, f) in figs {
         if want(name) {

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="386" viewBox="0 0 760 386" font-family="system-ui, sans-serif">
+<style>@media (prefers-color-scheme: dark){[fill="#fcfcfb"]{fill:#201f1d}[stroke="#fcfcfb"]{stroke:#201f1d}[fill="#0b0b0b"]{fill:#e8e6e3}[stroke="#0b0b0b"]{stroke:#e8e6e3}[fill="#52514e"]{fill:#a8a49d}[stroke="#52514e"]{stroke:#a8a49d}[fill="#e7e6e2"]{fill:#343230}[stroke="#e7e6e2"]{stroke:#343230}[fill="#c98500"]{fill:#d69a2d}[stroke="#c98500"]{stroke:#d69a2d}[fill="#eb6834"]{fill:#dd5c26}[stroke="#eb6834"]{stroke:#dd5c26}[fill="#eda100"]{fill:#c08800}[stroke="#eda100"]{stroke:#c08800}[fill="#e87ba4"]{fill:#d1678f}[stroke="#e87ba4"]{stroke:#d1678f}[fill="#4a3aa7"]{fill:#7263cf}[stroke="#4a3aa7"]{stroke:#7263cf}[fill="#a6339a"]{fill:#c257b5}[stroke="#a6339a"]{stroke:#c257b5}[fill="#7a7668"]{fill:#948e82}[stroke="#7a7668"]{stroke:#948e82}}</style>
+<rect width="760" height="386" fill="#fcfcfb"/>
+<text x="16.0" y="22.0" font-size="12" fill="#0b0b0b" text-anchor="start" font-weight="normal">Three open pieces close into the orbit, and the time after which it returns comes out with it</text>
+<text x="16.0" y="38.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="normal">Circle of tests/common/flows.rs: the orbit r = 1 returns as its negative after π. Three pieces, started 0.8 π long together</text>
+<line x1="116.9" y1="68.0" x2="116.9" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="116.9" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">-1.0</text>
+<line x1="195.0" y1="68.0" x2="195.0" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="195.0" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">0.0</text>
+<line x1="273.1" y1="68.0" x2="273.1" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="273.1" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">1.0</text>
+<line x1="70.0" y1="271.1" x2="320.0" y2="271.1" stroke="#e7e6e2" stroke-width="1"/>
+<text x="64.0" y="275.1" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">-1.0</text>
+<line x1="70.0" y1="193.0" x2="320.0" y2="193.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="64.0" y="197.0" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">0.0</text>
+<line x1="70.0" y1="114.9" x2="320.0" y2="114.9" stroke="#e7e6e2" stroke-width="1"/>
+<text x="64.0" y="118.9" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1.0</text>
+<line x1="70.0" y1="318.0" x2="320.0" y2="318.0" stroke="#52514e" stroke-width="1"/>
+<line x1="70.0" y1="68.0" x2="70.0" y2="318.0" stroke="#52514e" stroke-width="1"/>
+<text x="195.0" y="352.0" font-size="12" fill="#0b0b0b" text-anchor="middle" font-weight="normal">x</text>
+<text x="26.5" y="193.0" font-size="12" fill="#0b0b0b" text-anchor="middle" transform="rotate(-90 26.5 193.0)">y</text>
+<text x="320.0" y="58.0" font-size="11" fill="#0b0b0b" text-anchor="end" font-weight="normal">its negative</text>
+<circle cx="233.4" cy="54" r="4.5" fill="#7a7668"/>
+<text x="217.4" y="58.0" font-size="11" fill="#0b0b0b" text-anchor="end" font-weight="normal">found</text>
+<circle cx="175.5" cy="54" r="4.5" fill="#2a78d6"/>
+<text x="159.5" y="58.0" font-size="11" fill="#0b0b0b" text-anchor="end" font-weight="normal">start</text>
+<circle cx="117.6" cy="54" r="4.5" fill="#eb6834"/>
+<path d="M127.6 153.4 L126.5 155.4 L125.5 157.4 L124.5 159.3 L123.6 161.3 L122.8 163.3 L122.0 165.2 L121.3 167.2 L120.6 169.2 L120.0 171.1 L119.5 173.1 L119.0 175.0 L118.5 177.0 L118.2 178.9 L117.8 180.9 L117.5 182.8 L117.3 184.8 L117.1 186.7 L117.0 188.7 L116.9 190.6 L116.9 192.6 L116.9 194.5 L117.0 196.5 L117.1 198.4 L117.2 200.4 L117.4 202.3 L117.7 204.3 L118.0 206.2 L118.4 208.2 L118.8 210.1 L119.2 212.1" fill="none" stroke="#7a7668" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M119.2 212.1 L119.8 214.0 L120.3 216.0 L121.0 218.0 L121.7 219.9 L122.4 221.9 L123.2 223.8 L124.1 225.8 L125.0 227.8 L126.1 229.7 L127.1 231.7 L128.3 233.7 L129.5 235.6 L130.9 237.6 L132.3 239.6 L133.8 241.5 L135.4 243.5 L137.1 245.4 L138.9 247.4 L140.8 249.3 L142.9 251.2 L145.1 253.1 L147.4 255.0 L149.9 256.8 L152.6 258.6 L155.4 260.3 L158.4 262.0 L161.6 263.6 L165.0 265.1 L168.6 266.5 L172.5 267.8" fill="none" stroke="#7a7668" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M172.5 267.8 L176.5 268.9 L180.7 269.8 L185.0 270.5 L189.5 270.9 L194.0 271.1 L198.5 271.0 L203.0 270.7 L207.4 270.1 L211.7 269.3 L215.8 268.3 L219.7 267.1 L223.4 265.8 L226.9 264.3 L230.2 262.7 L233.3 261.1 L236.2 259.4 L238.9 257.6 L241.5 255.8 L243.9 253.9 L246.2 252.0 L248.3 250.1 L250.3 248.2 L252.1 246.3 L253.9 244.3 L255.5 242.4 L257.1 240.4 L258.5 238.5 L259.9 236.5 L261.2 234.5 L262.4 232.6" fill="none" stroke="#7a7668" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M300.5 193.0 L298.2 190.9 L296.1 189.0 L294.2 187.1 L292.4 185.2 L290.8 183.4 L289.3 181.6 L287.8 179.9 L286.4 178.2 L285.1 176.5 L283.9 174.9 L282.7 173.3 L281.5 171.6 L280.3 170.1 L279.2 168.5 L278.1 166.9 L277.0 165.3 L275.9 163.8 L274.8 162.2 L273.7 160.7 L272.5 159.1 L271.4 157.6 L270.3 156.1 L269.1 154.5 L267.9 153.0 L266.7 151.5 L265.5 150.0 L264.2 148.4 L262.9 146.9 L261.6 145.4 L260.2 143.9" fill="none" stroke="#eb6834" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<circle cx="300.5" cy="193.0" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>start: a piece starts at (1.35, 0.00)</title></circle>
+<path d="M215.9 142.5 L214.2 141.0 L212.3 139.5 L210.2 138.1 L208.0 136.8 L205.7 135.5 L203.2 134.4 L200.5 133.4 L197.8 132.5 L195.0 131.8 L192.1 131.2 L189.2 130.8 L186.3 130.5 L183.4 130.4 L180.5 130.4 L177.7 130.5 L174.9 130.7 L172.2 131.1 L169.5 131.6 L167.0 132.1 L164.5 132.8 L162.2 133.5 L159.9 134.3 L157.7 135.2 L155.5 136.1 L153.5 137.0 L151.5 138.1 L149.6 139.1 L147.8 140.2 L146.1 141.4 L144.4 142.5" fill="none" stroke="#eb6834" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<circle cx="215.9" cy="142.5" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>start: a piece starts at (0.27, 0.65)</title></circle>
+<path d="M157.6 102.8 L154.8 105.6 L152.2 108.3 L149.7 111.0 L147.5 113.6 L145.3 116.1 L143.4 118.5 L141.5 120.9 L139.8 123.2 L138.1 125.4 L136.6 127.6 L135.1 129.8 L133.8 131.9 L132.5 134.0 L131.3 136.0 L130.2 138.0 L129.1 140.0 L128.1 141.9 L127.1 143.8 L126.2 145.7 L125.3 147.6 L124.5 149.4 L123.8 151.2 L123.0 153.0 L122.4 154.8 L121.7 156.5 L121.1 158.3 L120.6 160.0 L120.0 161.7 L119.5 163.4 L119.1 165.1" fill="none" stroke="#eb6834" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<circle cx="157.6" cy="102.8" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>start: a piece starts at (-0.48, 1.15)</title></circle>
+<path d="M262.4 232.6 L263.5 230.6 L264.5 228.6 L265.5 226.7 L266.4 224.7 L267.2 222.7 L268.0 220.8 L268.7 218.8 L269.4 216.8 L270.0 214.9 L270.5 212.9 L271.0 211.0 L271.5 209.0 L271.8 207.1 L272.2 205.1 L272.5 203.2 L272.7 201.2 L272.9 199.3 L273.0 197.3 L273.1 195.4 L273.1 193.4 L273.1 191.5 L273.0 189.5 L272.9 187.6 L272.8 185.6 L272.6 183.7 L272.3 181.7 L272.0 179.8 L271.6 177.8 L271.2 175.9 L270.8 173.9" fill="none" stroke="#2a78d6" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="262.4" cy="232.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>found: a piece starts at (0.86, -0.51)</title></circle>
+<path d="M270.8 173.9 L270.2 172.0 L269.7 170.0 L269.0 168.0 L268.3 166.1 L267.6 164.1 L266.8 162.2 L265.9 160.2 L265.0 158.2 L263.9 156.3 L262.9 154.3 L261.7 152.3 L260.5 150.4 L259.1 148.4 L257.7 146.4 L256.2 144.5 L254.6 142.5 L252.9 140.6 L251.1 138.6 L249.2 136.7 L247.1 134.8 L244.9 132.9 L242.6 131.0 L240.1 129.2 L237.4 127.4 L234.6 125.7 L231.6 124.0 L228.4 122.4 L225.0 120.9 L221.4 119.5 L217.5 118.2" fill="none" stroke="#2a78d6" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="270.8" cy="173.9" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>found: a piece starts at (0.97, 0.24)</title></circle>
+<path d="M217.5 118.2 L213.5 117.1 L209.3 116.2 L205.0 115.5 L200.5 115.1 L196.0 114.9 L191.5 115.0 L187.0 115.3 L182.6 115.9 L178.3 116.7 L174.2 117.7 L170.3 118.9 L166.6 120.2 L163.1 121.7 L159.8 123.3 L156.7 124.9 L153.8 126.6 L151.1 128.4 L148.5 130.2 L146.1 132.1 L143.8 134.0 L141.7 135.9 L139.7 137.8 L137.9 139.7 L136.1 141.7 L134.5 143.6 L132.9 145.6 L131.5 147.5 L130.1 149.5 L128.8 151.5 L127.6 153.4" fill="none" stroke="#2a78d6" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="217.5" cy="118.2" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>found: a piece starts at (0.29, 0.96)</title></circle>
+<line x1="424.0" y1="68.0" x2="424.0" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="424.0" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">16</text>
+<line x1="486.7" y1="68.0" x2="486.7" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="486.7" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">64</text>
+<line x1="549.3" y1="68.0" x2="549.3" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="549.3" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">256</text>
+<line x1="612.0" y1="68.0" x2="612.0" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="612.0" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">1024</text>
+<line x1="674.7" y1="68.0" x2="674.7" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="674.7" y="333.0" font-size="11" fill="#52514e" text-anchor="middle" font-weight="normal" font-variant-numeric="tabular-nums">4096</text>
+<line x1="424.0" y1="318.0" x2="706.0" y2="318.0" stroke="#e7e6e2" stroke-width="1"/>
+<text x="418.0" y="322.0" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1e-30</text>
+<line x1="424.0" y1="265.9" x2="706.0" y2="265.9" stroke="#e7e6e2" stroke-width="1"/>
+<text x="418.0" y="269.9" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1e-25</text>
+<line x1="424.0" y1="213.8" x2="706.0" y2="213.8" stroke="#e7e6e2" stroke-width="1"/>
+<text x="418.0" y="217.8" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1e-20</text>
+<line x1="424.0" y1="161.8" x2="706.0" y2="161.8" stroke="#e7e6e2" stroke-width="1"/>
+<text x="418.0" y="165.8" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1e-15</text>
+<line x1="424.0" y1="109.7" x2="706.0" y2="109.7" stroke="#e7e6e2" stroke-width="1"/>
+<text x="418.0" y="113.7" font-size="11" fill="#52514e" text-anchor="end" font-weight="normal" font-variant-numeric="tabular-nums">1e-10</text>
+<line x1="424.0" y1="318.0" x2="706.0" y2="318.0" stroke="#52514e" stroke-width="1"/>
+<line x1="424.0" y1="68.0" x2="424.0" y2="318.0" stroke="#52514e" stroke-width="1"/>
+<text x="565.0" y="352.0" font-size="12" fill="#0b0b0b" text-anchor="middle" font-weight="normal">steps over the half period</text>
+<text x="374.1" y="193.0" font-size="12" fill="#0b0b0b" text-anchor="middle" transform="rotate(-90 374.1 193.0)">error of the return</text>
+<text x="706.0" y="58.0" font-size="11" fill="#0b0b0b" text-anchor="end" font-weight="normal">full double-double</text>
+<circle cx="581.2" cy="54" r="4.5" fill="#2a78d6"/>
+<text x="565.2" y="58.0" font-size="11" fill="#0b0b0b" text-anchor="end" font-weight="normal">coefficients in f64</text>
+<circle cx="433.9" cy="54" r="4.5" fill="#eb6834"/>
+<path d="M424.0 95.5 L455.3 117.3 L486.7 141.7 L518.0 164.9 L549.3 170.1 L580.7 170.2 L612.0 170.2 L643.3 170.2 L674.7 170.2 L706.0 170.2" fill="none" stroke="#eb6834" stroke-width="2.0" stroke-linejoin="round"/>
+<circle cx="424.0" cy="95.5" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>16 steps: 2.3e-9</title></circle>
+<circle cx="455.3" cy="117.3" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>32 steps: 1.9e-11</title></circle>
+<circle cx="486.7" cy="141.7" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>64 steps: 8.4e-14</title></circle>
+<circle cx="518.0" cy="164.9" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>128 steps: 5.0e-16</title></circle>
+<circle cx="549.3" cy="170.1" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>256 steps: 1.6e-16</title></circle>
+<circle cx="580.7" cy="170.2" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>512 steps: 1.6e-16</title></circle>
+<circle cx="612.0" cy="170.2" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>1024 steps: 1.6e-16</title></circle>
+<circle cx="643.3" cy="170.2" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>2048 steps: 1.6e-16</title></circle>
+<circle cx="674.7" cy="170.2" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>4096 steps: 1.6e-16</title></circle>
+<circle cx="706.0" cy="170.2" r="3.2" fill="#eb6834" stroke="#fcfcfb" stroke-width="1"><title>8192 steps: 1.6e-16</title></circle>
+<path d="M424.0 95.5 L455.3 117.3 L486.7 141.7 L518.0 166.6 L549.3 191.7 L580.7 216.7 L612.0 241.8 L643.3 266.9 L674.7 292.0 L706.0 317.9" fill="none" stroke="#2a78d6" stroke-width="2.0" stroke-linejoin="round"/>
+<circle cx="424.0" cy="95.5" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>16 steps: 2.3e-9</title></circle>
+<circle cx="455.3" cy="117.3" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>32 steps: 1.9e-11</title></circle>
+<circle cx="486.7" cy="141.7" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>64 steps: 8.4e-14</title></circle>
+<circle cx="518.0" cy="166.6" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>128 steps: 3.4e-16</title></circle>
+<circle cx="549.3" cy="191.7" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>256 steps: 1.3e-18</title></circle>
+<circle cx="580.7" cy="216.7" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>512 steps: 5.3e-21</title></circle>
+<circle cx="612.0" cy="241.8" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>1024 steps: 2.1e-23</title></circle>
+<circle cx="643.3" cy="266.9" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>2048 steps: 8.0e-26</title></circle>
+<circle cx="674.7" cy="292.0" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>4096 steps: 3.1e-28</title></circle>
+<circle cx="706.0" cy="317.9" r="3.2" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1"><title>8192 steps: 1.0e-30</title></circle>
+<g opacity="0.35"><line x1="724.0" y1="98.0" x2="724.0" y2="154.0" stroke="#52514e" stroke-width="2"/><polygon points="724.0,160.0 720.0,151.0 728.0,151.0" fill="#52514e"/><text x="724.0" y="122.0" font-size="11" fill="#52514e" text-anchor="middle" transform="rotate(90.0 724.0 129.0)">closer</text></g>
+<text x="16.0" y="374.0" font-size="10" fill="#52514e" text-anchor="start" font-weight="normal">multishoot 15.0.0 (bcbe42c)  ·  the time found is off π by 7.9e-24</text>
+<a href="https://github.com/nmoinvaz/multishoot"><text x="744" y="374" font-size="10" fill="#52514e" text-anchor="end" text-decoration="underline">github.com/nmoinvaz/multishoot</text></a>
+</svg>
