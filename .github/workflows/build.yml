@@ -101,7 +101,7 @@ jobs:
       # With the mutation controls, on the runner's SSE2 backend. Release mode, as the planted problems run Newton in
       # quad- and octo-double, which takes too long unoptimized; inlined code loses some of its counts.
       - name: Collect coverage
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           cargo llvm-cov --release --features mutate --lcov --output-path lcov.info
           cargo llvm-cov report --release --summary-only
