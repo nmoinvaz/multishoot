@@ -262,6 +262,47 @@ impl<'a, F: Flow> Stepper<'a, F> {
         }
     }
 
+    fn unscaled(&self) -> bool {
+        #[cfg(feature = "mutate")]
+        return self.is(FlowControl::RadiusUnscaled);
+        #[cfg(not(feature = "mutate"))]
+        false
+    }
+
+    fn reads_overflow(&self) -> bool {
+        #[cfg(feature = "mutate")]
+        return self.is(FlowControl::ErrorUnbounded);
+        #[cfg(not(feature = "mutate"))]
+        false
+    }
+
+    /// Scale each of the eight vectors to norm 1, and return the norms they had: a first scaling by a power of two keeps the
+    /// squares in range
+    fn unit(&self, z: &mut [DV]) -> [f64; 8] {
+        let first: [f64; 8] = std::array::from_fn(|l| {
+            let m = z.iter().fold(0.0, |m, v| nan_max(m, v.lane(l).hi.abs()));
+            if m > 0.0 && m.is_finite() && !self.unscaled() {
+                pow2(-ilog2(m).clamp(-1022, 1022))
+            } else {
+                1.0
+            }
+        });
+        let by = V8::load(&first);
+        let mut sums = [0.0f64; 8];
+        for z in z.iter_mut() {
+            *z = z.mul_v(by);
+            for (l, s) in sums.iter_mut().enumerate() {
+                *s += z.lane(l).hi * z.lane(l).hi;
+            }
+        }
+        let norms = sums.map(f64::sqrt);
+        let by = V8::load(&norms.map(|n| if n > 0.0 { 1.0 / n } else { 0.0 }));
+        for z in z.iter_mut() {
+            *z = z.mul_v(by);
+        }
+        std::array::from_fn(|l| norms[l] / first[l])
+    }
+
     /// The spectral radius of f'(y) by `rounds` of power iteration on eight vectors, which stay in z for the next call:
     /// the largest growth of any of them over the later half. Each call mixes a trace of the first vectors back in,
     /// since a mode whose rate was zero in an earlier f' has left z.
@@ -276,19 +317,19 @@ impl<'a, F: Flow> Stepper<'a, F> {
         for (z, s) in z.iter_mut().zip(seeds(y.len())) {
             *z = *z + s.mul_f(trace);
         }
-        unit(z);
+        self.unit(z);
         let mut r = 0.0f64;
         for q in 0..rounds {
             let mut o = vec![DV::zero(); z.len()];
             self.flow.tangent(&at, z, 1, &mut o);
-            let growth = unit(&mut o);
+            let growth = self.unit(&mut o);
             if q >= rounds / 2 {
                 r = growth.iter().copied().fold(r, f64::max);
             }
             *z = o;
             if growth.contains(&0.0) {
                 *z = seeds(z.len());
-                unit(z);
+                self.unit(z);
             }
         }
         r
@@ -314,7 +355,7 @@ impl<'a, F: Flow> Stepper<'a, F> {
         if fifth + third == 0.0 {
             return 0.0;
         }
-        if !(fifth + third).is_finite() {
+        if !(fifth + third).is_finite() && !self.reads_overflow() {
             return f64::INFINITY;
         }
         fifth / ((fifth + 0.01 * third) * y.len() as f64).sqrt()
@@ -510,33 +551,6 @@ impl<'a, F: Flow> Stepper<'a, F> {
             by_time,
         }
     }
-}
-
-/// Scale each of the eight vectors to norm 1, and return the norms they had: a first scaling by a power of two keeps the
-/// squares in range
-fn unit(z: &mut [DV]) -> [f64; 8] {
-    let first: [f64; 8] = std::array::from_fn(|l| {
-        let m = z.iter().fold(0.0, |m, v| nan_max(m, v.lane(l).hi.abs()));
-        if m > 0.0 && m.is_finite() {
-            pow2(-ilog2(m).clamp(-1022, 1022))
-        } else {
-            1.0
-        }
-    });
-    let by = V8::load(&first);
-    let mut sums = [0.0f64; 8];
-    for z in z.iter_mut() {
-        *z = z.mul_v(by);
-        for (l, s) in sums.iter_mut().enumerate() {
-            *s += z.lane(l).hi * z.lane(l).hi;
-        }
-    }
-    let norms = sums.map(f64::sqrt);
-    let by = V8::load(&norms.map(|n| if n > 0.0 { 1.0 / n } else { 0.0 }));
-    for z in z.iter_mut() {
-        *z = z.mul_v(by);
-    }
-    std::array::from_fn(|l| norms[l] / first[l])
 }
 
 /// eight start vectors of the power iteration, fixed so that every run takes the same steps

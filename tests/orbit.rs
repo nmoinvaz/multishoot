@@ -50,7 +50,9 @@
 //! the start gives it misses `far`; the spectral radius without the
 //! trace of the first vectors, or not looked at after a step, misses `waking`. An entry that is not a number fails the
 //! comparisons (`control_nan`). Four steps miss the bound on the step
-//! error and loose tolerances the closed form of `refusals` (`control_steps`).
+//! error and loose tolerances the closed form of `refusals` (`control_steps`). The power iteration without its first scaling, and an
+//! overflowing error estimate read as it is, miss `overflows`; the motion unweighted against a scaled correction misses
+//! `small_orbit`.
 mod common;
 
 use common::flows::{f, Circle, Ring};
@@ -829,14 +831,12 @@ impl Flow for Fastest {
     }
 }
 
-#[test]
-fn overflows() {
-    // a rate whose products with unit vectors have norms past the range of f64
-    let s = Stepper::new(&Fastest, StepOpts::default());
-    let p = s.evolve(&[DD::ZERO; 101], f(2f64.powi(-1022))).unwrap();
-    println!("fastest: radius {:.3e}, {} steps", p.radius, p.steps.count());
-    assert!((p.radius / 2f64.powi(1023) - 1.0).abs() < 1e-12);
-    // an error estimate whose square does not fit: the one step allowed is refused
+/// the spectral radius of `Fastest` over its rate, None when no step is found, and where a run of one step allowed with
+/// an error estimate whose square does not fit stands after it
+fn at_overflow(c: impl Fn(&mut Stepper<Fastest>), d: impl Fn(&mut Stepper<Growth>)) -> (Option<f64>, StepError) {
+    let mut s = Stepper::new(&Fastest, StepOpts::default());
+    c(&mut s);
+    let p = s.evolve(&[DD::ZERO; 101], f(2f64.powi(-1022)));
     let o = StepOpts {
         rtol: 0.0,
         atol: 1e-165,
@@ -844,9 +844,33 @@ fn overflows() {
         max_steps: 1,
         ..StepOpts::default()
     };
-    let r = Stepper::new(&Growth(1.0), o).evolve(&[DD::ONE], DD::ONE);
-    println!("atol 1e-165: {:?}", r.as_ref().map(|p| p.steps.count()));
-    assert_eq!(r.unwrap_err(), StepError::TooMany(0.0));
+    let growth = Growth(1.0);
+    let mut g = Stepper::new(&growth, o);
+    d(&mut g);
+    let r = (
+        p.ok().map(|p| p.radius / 2f64.powi(1023)),
+        g.evolve(&[DD::ONE], DD::ONE).unwrap_err(),
+    );
+    println!("fastest: {:?} of its rate; atol 1e-165: {:?}", r.0, r.1);
+    r
+}
+
+#[test]
+fn overflows() {
+    let (radius, refused) = at_overflow(|_| (), |_| ());
+    assert!((radius.unwrap() - 1.0).abs() < 1e-12);
+    assert_eq!(refused, StepError::TooMany(0.0));
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_overflows() {
+    let (radius, taken) = at_overflow(
+        |s| s.set_control(FlowControl::RadiusUnscaled),
+        |s| s.set_control(FlowControl::ErrorUnbounded),
+    );
+    assert!(radius.is_none_or(|r| (r - 1.0).abs() > 1e-12));
+    assert_ne!(taken, StepError::TooMany(0.0));
 }
 
 /// `Circle` in a unit of length 2^100 times as long
@@ -868,8 +892,8 @@ impl Flow for Small {
     }
 }
 
-#[test]
-fn small_orbit() {
+/// whether the small circle is found, whether it is taken for one at rest, and by how much its time is off
+fn small(set: impl Fn(&mut ClosedOrbit<Uniform<Small>>)) -> (bool, bool, f64) {
     let p = Uniform {
         flow: Small,
         count: 2,
@@ -881,18 +905,34 @@ fn small_orbit() {
         atol: 1e-24 / UNIT,
         ..StepOpts::default()
     };
-    let mut o = OrbitOpts {
+    let mut opts = OrbitOpts {
         steps,
         ..OrbitOpts::default()
     };
-    (o.newton.tol, o.newton.scaling) = (0.0, Scaling::Iterates { floor: 1e-3 / UNIT });
-    let (x, r) = ClosedOrbit::solve(&p, &pushed(&p, exact, PI, 0.05, 0.95), &o).unwrap();
+    (opts.newton.tol, opts.newton.scaling) = (0.0, Scaling::Iterates { floor: 1e-3 / UNIT });
+    let start = pushed(&p, exact, PI, 0.05, 0.95);
+    let mut o = ClosedOrbit::new(&p, &start, steps).unwrap();
+    set(&mut o);
+    let (x, r) = o.run(&start, &opts).unwrap();
     let miss = (x.time - PI).hi.abs();
     println!(
-        "small orbit: converged {}, at rest {}, correction {:.1e}, off by {miss:.1e}",
-        r.converged, r.at_rest, r.correction
+        "small orbit: converged {}, at rest {}, off by {miss:.1e}",
+        r.converged, r.at_rest
     );
-    assert!(r.converged && !r.at_rest && miss <= 1e-20);
+    (r.converged, r.at_rest, miss)
+}
+
+#[test]
+fn small_orbit() {
+    let (converged, at_rest, miss) = small(|_| ());
+    assert!(converged && !at_rest && miss <= 1e-20);
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_small_orbit() {
+    let (converged, at_rest, _) = small(|o| o.set_control(OrbitControl::RestUnweighted));
+    assert!(!converged && at_rest);
 }
 
 fn digest(v: impl Iterator<Item = DD>) -> u64 {

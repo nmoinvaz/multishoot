@@ -318,6 +318,13 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
         s
     }
 
+    fn ignores_scaling(&self) -> bool {
+        #[cfg(feature = "mutate")]
+        return self.control == OrbitControl::RestUnweighted;
+        #[cfg(not(feature = "mutate"))]
+        false
+    }
+
     fn keeps_phase(&self) -> bool {
         #[cfg(feature = "mutate")]
         return self.control == OrbitControl::PhaseKept;
@@ -557,6 +564,7 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
                 report.step_error = self.step_error(&at);
                 // the correction is in the norm of the scaling, the residual in the unknowns as they are
                 let weight = |u: DD| match opts.newton.scaling {
+                    _ if self.ignores_scaling() => 1.0,
                     Scaling::None => 1.0,
                     Scaling::Iterates { floor } => floor.max(u.hi.abs()),
                 };
