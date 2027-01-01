@@ -50,6 +50,8 @@ pub struct Multiplier {
     /// Its change in the last turn, relative to it. Where disturbances of different growth are nearly parallel, the
     /// multiplier is off by many times the residual, and its change shows that.
     pub change: f64,
+    /// whether both are at most the tolerance: in a list that did not converge, the ones that count as found
+    pub settled: bool,
 }
 
 impl Multiplier {
@@ -71,7 +73,7 @@ impl Multiplier {
 pub struct Multipliers {
     /// the multipliers wanted, the largest modulus first
     pub values: Vec<Multiplier>,
-    /// whether the residual and the change of each are at most the tolerance
+    /// whether each has settled
     pub converged: bool,
     /// the turns taken
     pub turns: usize,
@@ -160,18 +162,23 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
         };
         out.values = found[..count]
             .iter()
-            .map(|mu| Multiplier {
-                re: mu.re,
-                im: mu.im,
-                residual: residual(mu),
-                change: change(mu),
+            .map(|mu| {
+                let (residual, change) = (residual(mu), change(mu));
+                let settled = residual <= opts.tol && change <= opts.tol;
+                Multiplier {
+                    re: mu.re,
+                    im: mu.im,
+                    residual,
+                    change,
+                    settled,
+                }
             })
             .collect();
         out.turns = turn;
-        let settles = |v: &Multiplier| v.residual <= opts.tol && v.change <= opts.tol;
-        out.converged = out.values.iter().all(settles);
+
+        out.converged = out.values.iter().all(|v| v.settled);
         if out.converged || turn == opts.turns {
-            let wanted = out.values.iter().take_while(|v| settles(v)).count();
+            let wanted = out.values.iter().take_while(|v| v.settled).count();
             let more = found[count..]
                 .iter()
                 .take_while(|mu| wanted == count && residual(mu) <= opts.tol && change(mu) <= opts.tol)
@@ -619,6 +626,7 @@ mod tests {
                 im: c.im,
                 residual: 0.0,
                 change: 0.0,
+                settled: true,
             })
             .collect();
         let e = (worst(&m.values, &want), worst(&naive, &want));
@@ -642,6 +650,7 @@ mod tests {
             im: DD::ZERO,
             residual: 0.0,
             change: 0.0,
+            settled: true,
         });
         assert!(worst(&wrong, &[DD::ONE; 2]) > 1e-15);
         let there = |s: i32| (0..n).map(|i| s * [4, -4, 2][i as usize % 3]).collect();
@@ -687,6 +696,39 @@ mod tests {
         assert!(
             m.converged && (m.values[0].re - DD::ONE).hi.abs() < 1e-18 && (m.values[0].im.hi.abs() - 1.0).abs() < 1e-15
         );
+    }
+
+    /// Pass criteria: of eigenvalues 10^6, 10^5, ..., cut off after 5 turns, where the seventh gains 4 digits a turn and
+    /// the first 10, some have settled and some not, and the list has not converged. Each that settled is within 1e-15
+    /// of its size. The seventh is off by more than the tolerance, so that a flag set on it would be wrong.
+    #[test]
+    fn some_settle_first() {
+        let (blocks, mut want) = chain(&[(0..12).map(|i| 6 - i).collect(), vec![0; 12]]);
+        want.sort_by(|a, b| b.hi.total_cmp(&a.hi));
+        let m = spectrum(
+            &blocks,
+            7,
+            &MultiplierOpts {
+                extra: 3,
+                turns: 5,
+                ..MultiplierOpts::default()
+            },
+        )
+        .unwrap();
+        let off: Vec<f64> = m.values.iter().zip(&want).map(|(m, w)| worst(&[*m], &[*w])).collect();
+        println!(
+            "after {} turns: {}",
+            m.turns,
+            m.values
+                .iter()
+                .zip(&off)
+                .map(|(m, e)| format!("{} {e:.0e}", m.settled))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(m.values[0].settled && !m.values[6].settled && !m.converged);
+        assert!(m.values.iter().zip(&off).all(|(m, &e)| !m.settled || e <= 1e-15));
+        assert!(off[6] > 1e-20);
     }
 
     /// Multipliers 1, 1/2 and 1/4 with disturbances nearly parallel: where the residual alone reaches the tolerance the
