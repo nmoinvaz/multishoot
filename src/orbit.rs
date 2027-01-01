@@ -141,7 +141,7 @@ pub struct OrbitOpts {
     pub steps: StepOpts,
     /// Newton's method on held steps. Its defaults here: max |F| at most 1e-26, or a correction at most 1e-24 in the
     /// 2-norm over all unknowns. A system that magnifies rounding has a floor above these, and a run that reaches it
-    /// ends with [`OrbitReport::converged`] false and the floor in [`OrbitReport::correction`]. The damping must be
+    /// says so in [`OrbitReport::at_floor`]. The damping must be
     /// `Damping::Correction`, the default, whose corrections tell the solve how near it is.
     pub newton: NewtonOpts,
     /// The time steps are chosen anew before each Newton step until the correction left is at most this (default 1e-4),
@@ -170,8 +170,12 @@ impl Default for OrbitOpts {
 /// What [`ClosedOrbit::solve`] did
 #[derive(Clone, Debug)]
 pub struct OrbitReport {
-    /// whether Newton's method converged, on steps that still meet the tolerances at the solution, to an orbit that moves
+    /// whether Newton's method converged to its tolerance or to the floor of the precision, on steps that still meet the
+    /// tolerances at the solution, to an orbit that moves
     pub converged: bool,
+    /// Whether the run ended at the floor of the precision, above its tolerance: the corrections were at most
+    /// [`NewtonOpts::floor_dz`] and a further step gained nothing. [`OrbitReport::correction`] is the floor.
+    pub at_floor: bool,
     /// Whether the solution is none to the question: after no time every point returns to itself, and a point where f
     /// vanishes does after any time. It is so when the solution moves over the time by less than 1000 times the
     /// correction or the residual left.
@@ -282,33 +286,62 @@ impl Factored<Double> for Condensed {
     }
 }
 
-/// The Newton matrix of a run, kept until a step gains too little with it
+/// What a run's steps tell its matrix source
+#[derive(Default)]
+struct Watch {
+    /// max |dz| of the last solve with a matrix: the correction left after a step, or that of a step refused
+    size: Cell<f64>,
+    /// the last step cut max |F| by less than [`KEEP_CUT`]
+    slow: Cell<bool>,
+    /// the last step did not even halve max |F|
+    stalled: Cell<bool>,
+    /// a step has cut it by more with the matrix in hand
+    proven: Cell<bool>,
+}
+
+/// A Newton matrix that notes the size of each correction
+struct Watched<'s>(Rc<Condensed>, &'s Watch);
+
+impl Factored<Double> for Watched<'_> {
+    fn solve_neg(&self, r: &[DD]) -> Vec<DD> {
+        let dz = self.0.solve_neg(r);
+        self.1.size.set(dz.iter().fold(0.0, |m, v| nan_max(m, v.hi.abs())));
+        dz
+    }
+}
+
+/// The Newton matrix of a run, kept until a step gains too little with it. When that happens with a matrix that has
+/// served well and the correction is at most `floor`, the precision is at its end and not the matrix: it is handed out
+/// again as a new one would be, so that the loop's own rules end the run without the cost of another.
 struct Kept<'s, G> {
     form: G,
     matrix: Option<Rc<Condensed>>,
-    /// set when the last step cut max |F| by less than [`KEEP_CUT`]
-    slow: &'s Cell<bool>,
+    watch: &'s Watch,
+    floor: f64,
+    refused: bool,
     formed: usize,
 }
 
 /// a step that cuts max |F| by less has a new matrix formed for the next one
 const KEEP_CUT: f64 = 10.0;
 
-impl<G: Fn(&[&[f64]]) -> Result<Condensed, String>> Source<Double, Rc<Condensed>> for Kept<'_, G> {
-    fn get(&mut self, z: &[&[f64]]) -> Result<(Rc<Condensed>, bool), String> {
-        if self.slow.take() {
-            self.matrix = None;
-        }
+impl<'s, G: Fn(&[&[f64]]) -> Result<Condensed, String>> Source<Double, Watched<'s>> for Kept<'s, G> {
+    fn get(&mut self, z: &[&[f64]]) -> Result<(Watched<'s>, bool), String> {
+        let slow = self.watch.slow.take() | std::mem::take(&mut self.refused);
         if let Some(m) = &self.matrix {
-            return Ok((m.clone(), false));
+            let ended = self.watch.proven.get() && self.watch.size.get() <= self.floor;
+            if !slow || ended {
+                return Ok((Watched(m.clone(), self.watch), slow));
+            }
         }
         let m = Rc::new((self.form)(z)?);
         self.formed += 1;
+        self.watch.proven.set(false);
         self.matrix = Some(m.clone());
-        Ok((m, true))
+        Ok((Watched(m, self.watch), true))
     }
     fn stale(&mut self) {
-        self.matrix = None;
+        self.refused = true;
     }
 }
 
@@ -582,6 +615,7 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
         let mut z = Self::pack(start);
         let mut report = OrbitReport {
             converged: false,
+            at_floor: false,
             at_rest: false,
             newton: Vec::new(),
             matrices: 0,
@@ -591,7 +625,7 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
         };
         let mut near = false;
         let mut matrix = None;
-        let slow = Cell::new(false);
+        let watch = Watch::default();
         for _ in 0..opts.rounds {
             let at = self.unpack(&[&z[0], &z[1]]);
             if !near && !self.keeps_phase() {
@@ -603,14 +637,22 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
                 ..opts.newton
             };
             // far from the orbit every step has its own matrix; the one of the step that arrives serves the last steps
+            let floor = opts.newton.floor_dz;
             let mut source = Kept {
                 form: |z: &[&[f64]]| self.factors(z),
                 matrix: matrix.take().filter(|_| near && !self.forms_each()),
-                slow: &slow,
+                watch: &watch,
+                floor,
+                refused: false,
                 formed: 0,
             };
             let mut look = |e: &StepEvent<Double>| {
-                slow.set(self.forms_each() || e.fnorm < KEEP_CUT * e.fnorm_new);
+                let slow = e.fnorm < KEEP_CUT * e.fnorm_new;
+                watch.slow.set(slow || self.forms_each());
+                watch.stalled.set(e.fnorm < 2.0 * e.fnorm_new);
+                if !slow {
+                    watch.proven.set(true);
+                }
                 true
             };
             let hooks = Hooks {
@@ -621,7 +663,15 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
             report.matrices += source.formed;
             matrix = source.matrix;
             let small = |v: Option<&f64>| v.is_some_and(|&v| v <= opts.hold);
-            let (converged, stop) = (r.converged, r.stop);
+            let ended = match r.stop {
+                Stop::Floor { dz, .. } => dz <= floor,
+                Stop::Refused => watch.size.get() <= floor,
+                // out of steps, which says nothing while they still gain
+                Stop::MaxIter => watch.size.get() <= floor && watch.stalled.get(),
+                _ => false,
+            };
+            report.at_floor = near && !r.converged && ended;
+            let (converged, stop) = (r.converged || report.at_floor, r.stop);
             let left_over = r.fnorm.last().copied().unwrap_or(0.0);
             let arrived = r.scale.last() == Some(&1.0) && small(r.dz_bar.last());
             report.correction = r.dz_bar.last().copied().unwrap_or(report.correction);
