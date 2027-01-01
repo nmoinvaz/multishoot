@@ -35,6 +35,9 @@
 //! - `at_rest`: from a time near zero, where every point returns to itself, and from near the center, its own negative at
 //!   any time: no orbit reported, or the circle. From the solution itself: converged without a step.
 //! - `extremes`: f from 2^-1074 to 2^1023 in size: a phase condition with normal numbers, met by its own point.
+//! - `overflows`: a rate of 2^1023 on 101 unknowns is met within 1e-12, and a step whose error estimate has a square past
+//!   the range of f64 is refused.
+//! - `small_orbit`: `Circle` in a unit 2^100 times as long, with Newton's corrections scaled by the iterates: as `period`.
 //! - `damping`: a rule of Newton's method without corrections to read is refused.
 //! - `bits`: the solution of `Ring`, M = 8, in 2 pieces has the digest recorded on aarch64, on every backend.
 //!
@@ -54,7 +57,7 @@ use common::flows::{f, Circle, Ring};
 use multishoot::flow::{Flow, StepError, StepOpts, Stepper, Steps};
 use multishoot::lane::DV;
 use multishoot::multidouble::linalg::DDLu;
-use multishoot::multisolver::newton::{newton_with, Damping, Factored, NewtonOpts};
+use multishoot::multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, Scaling};
 use multishoot::multisolver::prec::nan_max;
 use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, Pieces, Uniform};
 use multishoot::periodic::{sin_cos_pi, PI};
@@ -806,6 +809,90 @@ fn control_steps() {
     let (ahead, back) = (end(0.5, 2.0), end(-1.0, 0.5));
     println!("step error of 4 steps {e:.1e}; loose steps miss by {ahead:.1e} and {back:.1e}");
     assert!(e > 1.0 && ahead > 1e-10 && back > 1e-10);
+}
+
+/// y_i' = -2^1023 y_i for 101 unknowns
+struct Fastest;
+
+impl Flow for Fastest {
+    type Stage = ();
+    fn len(&self) -> usize {
+        101
+    }
+    fn rhs(&self, y: &[DD]) -> (Vec<DD>, ()) {
+        (y.iter().map(|y| y.mul_pwr2(-(2f64.powi(1023)))).collect(), ())
+    }
+    fn tangent(&self, _: &(), z: &[DV], _: usize, out: &mut [DV]) {
+        for (out, z) in out.iter_mut().zip(z) {
+            *out = z.mul_pwr2(-(2f64.powi(1023)));
+        }
+    }
+}
+
+#[test]
+fn overflows() {
+    // a rate whose products with unit vectors have norms past the range of f64
+    let s = Stepper::new(&Fastest, StepOpts::default());
+    let p = s.evolve(&[DD::ZERO; 101], f(2f64.powi(-1022))).unwrap();
+    println!("fastest: radius {:.3e}, {} steps", p.radius, p.steps.count());
+    assert!((p.radius / 2f64.powi(1023) - 1.0).abs() < 1e-12);
+    // an error estimate whose square does not fit: the one step allowed is refused
+    let o = StepOpts {
+        rtol: 0.0,
+        atol: 1e-165,
+        stable: f64::INFINITY,
+        max_steps: 1,
+        ..StepOpts::default()
+    };
+    let r = Stepper::new(&Growth(1.0), o).evolve(&[DD::ONE], DD::ONE);
+    println!("atol 1e-165: {:?}", r.as_ref().map(|p| p.steps.count()));
+    assert_eq!(r.unwrap_err(), StepError::TooMany(0.0));
+}
+
+/// `Circle` in a unit of length 2^100 times as long
+struct Small;
+
+const UNIT: f64 = (1u128 << 100) as f64;
+
+impl Flow for Small {
+    type Stage = [DD; 6];
+    fn len(&self) -> usize {
+        2
+    }
+    fn rhs(&self, u: &[DD]) -> (Vec<DD>, [DD; 6]) {
+        let (out, at) = Circle.rhs(&[u[0].mul_pwr2(UNIT), u[1].mul_pwr2(UNIT)]);
+        (out.iter().map(|v| v.mul_pwr2(1.0 / UNIT)).collect(), at)
+    }
+    fn tangent(&self, at: &[DD; 6], z: &[DV], w: usize, out: &mut [DV]) {
+        Circle.tangent(at, z, w, out)
+    }
+}
+
+#[test]
+fn small_orbit() {
+    let p = Uniform {
+        flow: Small,
+        count: 2,
+        closing: Closing::Negative,
+    };
+    let exact = |j: usize| on_circle(j, 2).iter().map(|v| v.mul_pwr2(1.0 / UNIT)).collect();
+    let steps = StepOpts {
+        rtol: 1e-22,
+        atol: 1e-24 / UNIT,
+        ..StepOpts::default()
+    };
+    let mut o = OrbitOpts {
+        steps,
+        ..OrbitOpts::default()
+    };
+    (o.newton.tol, o.newton.scaling) = (0.0, Scaling::Iterates { floor: 1e-3 / UNIT });
+    let (x, r) = ClosedOrbit::solve(&p, &pushed(&p, exact, PI, 0.05, 0.95), &o).unwrap();
+    let miss = (x.time - PI).hi.abs();
+    println!(
+        "small orbit: converged {}, at rest {}, correction {:.1e}, off by {miss:.1e}",
+        r.converged, r.at_rest, r.correction
+    );
+    assert!(r.converged && !r.at_rest && miss <= 1e-20);
 }
 
 fn digest(v: impl Iterator<Item = DD>) -> u64 {
