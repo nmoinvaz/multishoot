@@ -13,13 +13,15 @@
 //!   wanted, since those carried with it do not settle down to 1.
 //! - `refusals`: more multipliers than unknowns are an error, and one turn with a small basis is not converged.
 //!
-//! Controls (feature `mutate`), predicted to miss `ring` and `neutral`: the last join left out of the matrices, which
+//! Controls: a list with a NaN, a multiplier twice or one left out, and a rate formed with a wrong time, fail the
+//! comparisons (`control_lists`). With the feature `mutate`, predicted to miss `ring` and `neutral`: the last join left out of the matrices, which
 //! turns every multiplier's sign, and the linearization at the first stage of each step. The coefficients in f64 miss
 //! `neutral` by 1e-17 to 1e-14.
 mod common;
 
 use common::flows::{f, q, Circle, Ring};
 use multishoot::flow::StepOpts;
+use multishoot::multisolver::prec::nan_max;
 use multishoot::orbit::{ClosedOrbit, Closing, MultiplierOpts, Multipliers, Orbit, OrbitOpts, Pieces, Uniform};
 use multishoot::periodic::{sin_cos_pi, PI};
 use multishoot::plane::{Complex, Real};
@@ -48,19 +50,39 @@ fn near_one(m: &Multipliers) -> bool {
     m.neutral.is_some_and(|n| n <= 1e-17)
 }
 
-/// the largest distance of a multiplier of either list from the nearest of the other, over its size
-fn apart(m: &Multipliers, want: &[C]) -> f64 {
-    let found: Vec<C> = m.values.iter().map(|v| C::new(v.re, v.im)).collect();
+/// The largest distance of a multiplier found from the one of `want`, the largest first, that it is matched with, over
+/// its size. Each of `want` is matched once, so that a multiplier found twice or left out shows. Of several of one
+/// modulus at the end of the list any may be the ones found.
+fn apart(found: &[C], want: &[C]) -> f64 {
     let size = |c: C| c.abs2().re.hi.sqrt();
-    let near = |a: &[C], b: &[C]| {
-        a.iter()
-            .map(|&x| b.iter().map(|&y| size(x - y)).fold(f64::INFINITY, f64::min) / size(x))
-            .fold(0.0, f64::max)
-    };
-    // the last one found can be one of a pair of one modulus
-    let least = size(found[found.len() - 1]) * (1.0 + 1e-9);
-    let sure: Vec<C> = want.iter().copied().take_while(|&w| size(w) > least).collect();
-    near(&found, want).max(near(&sure, &found))
+    let least = size(want[found.len() - 1]) * (1.0 - 1e-9);
+    let mut left: Vec<C> = want.iter().copied().take_while(|&w| size(w) >= least).collect();
+    let sure = left.iter().filter(|&&w| size(w) > least * (1.0 + 1e-8)).count();
+    let mut worst = 0.0;
+    for &x in found {
+        let near = |c: C| {
+            if size(c - x).is_nan() {
+                f64::INFINITY
+            } else {
+                size(c - x)
+            }
+        };
+        let at = (0..left.len())
+            .min_by(|&a, &b| near(left[a]).total_cmp(&near(left[b])))
+            .unwrap();
+        worst = nan_max(worst, size(left.swap_remove(at) - x) / size(x));
+    }
+    // those above the last modulus must all be used up
+    let missed = left.iter().filter(|&&w| size(w) > least * (1.0 + 1e-8)).count();
+    if missed > 0 {
+        println!("{missed} of {sure} left out");
+        return f64::INFINITY;
+    }
+    worst
+}
+
+fn values(m: &Multipliers) -> Vec<C> {
+    m.values.iter().map(|v| C::new(v.re, v.im)).collect()
 }
 
 fn circle(count: usize, set: impl Fn(&mut ClosedOrbit<Uniform<Circle>>)) -> (Multipliers, f64) {
@@ -89,7 +111,7 @@ fn circle(count: usize, set: impl Fn(&mut ClosedOrbit<Uniform<Circle>>)) -> (Mul
     .unwrap();
     assert!(r.converged);
     let m = of(&p, &at, 2, set);
-    let e = apart(&m, &[C::one(), C::new((PI * f(-2.0)).exp(), DD::ZERO)]);
+    let e = apart(&values(&m), &[C::one(), C::new((PI * f(-2.0)).exp(), DD::ZERO)]);
     println!(
         "circle, {count} pieces: off by {e:.1e}, 1 by {:.1e}",
         m.neutral.unwrap_or(f64::NAN)
@@ -128,7 +150,7 @@ fn ring_of(
         closing: Closing::Negative,
     };
     let found = of(&p, &at, wanted, set);
-    let e = apart(&found, &want);
+    let e = apart(&values(&found), &want);
     println!(
         "ring of {m}: {} turns, converged {}, off by {e:.1e}, 1 by {:.1e}; moduli {}",
         found.turns,
@@ -194,6 +216,32 @@ fn refusals() {
         )
         .unwrap();
     assert!(!hasty.converged && hasty.turns == 1);
+}
+
+/// the lists that the comparison must refuse: a NaN, a multiplier twice, one left out, a rate off by 1e-16
+#[test]
+fn control_lists() {
+    let want = Ring::new(8).multipliers();
+    let good: Vec<C> = want[..9].to_vec();
+    assert!(apart(&good, &want) == 0.0);
+    let with = |k: usize, c: C| {
+        let mut v = good.clone();
+        v[k] = c;
+        apart(&v, &want)
+    };
+    let nan = C::new(f(f64::NAN), DD::ZERO);
+    for wrong in [
+        with(8, nan),
+        with(0, nan),
+        with(1, good[0]),
+        with(8, good[0]),
+        with(3, good[3] * C::new(f(1.0 + 1e-15), DD::ZERO)),
+    ] {
+        assert!(wrong > 1e-17 || wrong.is_nan(), "{wrong:e}");
+    }
+    assert!(apart(&vec![good[0]; 9], &want) > 1e-17);
+    let (m, _) = circle(1, |_| ());
+    assert!((m.values[1].rate(PI * f(1.0 + 1e-15)) + f(2.0)).hi.abs() > 1e-17);
 }
 
 #[cfg(feature = "mutate")]

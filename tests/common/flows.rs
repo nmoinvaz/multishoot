@@ -117,7 +117,7 @@ impl Ring {
             )
         };
         let half = Complex::new(f(0.5), DD::ZERO);
-        let off = Complex::new(r2 * r2 * f(1.0 + self.c * self.c), DD::ZERO);
+        let off = Complex::new(r2 * r2 * (DD::ONE + f(self.c) * f(self.c)), DD::ZERO);
         let mut all: Vec<Complex<DD>> = (0..self.m as i64)
             .flat_map(|k| {
                 let (a, d) = (l(1 + k), l(1 - k).conj());
