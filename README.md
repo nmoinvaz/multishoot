@@ -183,12 +183,12 @@ stays within roundoff of `sum |c_k| h^k`.
 
 For an autonomous system `y' = f(y)` that the caller evaluates and linearizes, such as a partial differential equation on a
 grid: the orbit that returns to itself, or to its negative after half a period, with the time unknown. The modules know
-nothing of the problem, and all arithmetic is double-double.
+nothing of the problem. The solution and its derivatives are in double-double; the steps are chosen in `f64`.
 
 | Item | What it does |
 |---|---|
 | `flow::Flow` | the caller's side: `rhs` gives f(y) and what its linearization reads, `tangent` applies the linearization to vectors of eight tangents |
-| `flow::Stepper::evolve`, `StepOpts` | adaptive steps of order 8 (DOP853), also bounded by the spectral radius of f' at both ends of a step (`stable`), which keeps the fast modes of a stiff system from growing in the matrix of the steps |
+| `flow::Stepper::evolve`, `StepOpts` | adaptive steps of order 8 (DOP853), also bounded by an estimate of the spectral radius of f' at both ends of a step (`stable`, infinite for none), against the growth of a stiff system's fast modes in the matrix of the steps |
 | `Stepper::replay`, `linearize`, `Steps` | given steps taken again, bit for bit, and their exact derivative in the start and in the time |
 | `orbit::Pieces`, `Uniform` | the orbit in pieces, each with its own flow, and the linear map from the end of one to the start of the next: a change of grid, or the symmetry that closes the orbit |
 | `orbit::ClosedOrbit::solve`, `OrbitOpts` | Newton's method for the starts of the pieces and the time, on multisolver's damped loop; the time steps and the phase condition are chosen anew until the iterate is near |
