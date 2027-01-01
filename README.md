@@ -192,6 +192,7 @@ nothing of the problem. The solution and its derivatives are in double-double; t
 | `Stepper::replay`, `linearize`, `Steps` | given steps taken again, bit for bit, and their exact derivative in the start and in the time |
 | `orbit::Pieces`, `Uniform` | the orbit in pieces, each with its own flow, and the linear map from the end of one to the start of the next: a change of grid, or the symmetry that closes the orbit |
 | `orbit::ClosedOrbit::solve`, `OrbitOpts` | Newton's method for the starts of the pieces and the time, on multisolver's damped loop; the time steps and the phase condition are chosen anew until the iterate is near, and from there one matrix serves the steps as long as each cuts the residual 10 times |
+| `ClosedOrbit::multipliers`, `MultiplierOpts` | the factors by which small disturbances grow once around the orbit (its Floquet multipliers), the largest first, and their growth rates, for one Newton matrix; the distance of one of them from 1 is a check of the orbit and its time steps |
 | `ClosedOrbit` | the equations as a `Problem`, for multisolver's other solvers, and `factors`, their Newton matrix with the pieces eliminated |
 
 The method's published coefficients have 30 digits, which meet its order conditions to 3e-29. `scripts/dop853.py` refines

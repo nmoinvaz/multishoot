@@ -64,6 +64,9 @@
 //! assert!((orbit.time.hi - std::f64::consts::PI).abs() < 1e-11);
 //! # Ok::<(), String>(())
 //! ```
+mod multipliers;
+pub use multipliers::{Multiplier, MultiplierOpts, Multipliers};
+
 #[cfg(feature = "mutate")]
 use crate::control::{FlowControl, OrbitControl};
 use crate::flow::{Flow, StepOpts, Stepper, Steps};
