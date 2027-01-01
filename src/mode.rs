@@ -183,6 +183,9 @@ impl ModeMatrix {
     /// (ln|det M|, arg det M in (-pi, pi]) by Gauss elimination with partial pivoting in complex double-double, the sums
     /// of ln|u_kk| and arg u_kk formed in f64. A matrix whose entries fill a staircase about the diagonal, as those of
     /// a shooting layout of several nodes do, is eliminated inside it, and any other by multidouble's `clu_logdet`.
+    ///
+    /// To check an elimination of your own that keeps to the staircase, compare it with `clu_logdet` of the matrix's
+    /// arrays, which eliminates the whole matrix, and not with this one.
     pub fn logdet(self, par: bool) -> Result<(f64, f64), String> {
         self.check()?;
         let reach = Reach::of(&self);
