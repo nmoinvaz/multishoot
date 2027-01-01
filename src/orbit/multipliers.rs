@@ -126,33 +126,36 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
                 }
             })
             .collect();
-        let within = product(&signs, &t, k);
-        let beyond = q.beyond(&from, &on);
+        let mut within = product(&signs, &t, k);
+        // by a power of two to entries of order one, so that no square leaves the range of f64
+        let largest = within.iter().map(|x| x.hi.abs()).fold(0.0, nan_max);
+        let unit = if largest > 0.0 && largest.is_finite() {
+            pow2(ilog2(largest).clamp(-1022, 1022))
+        } else {
+            1.0
+        };
+        within.iter_mut().for_each(|x| *x = x.mul_pwr2(1.0 / unit));
+        let beyond = q.beyond(&from, &signs);
         let back = SmallLu::factor(signs.iter().map(|&x| C::new(x, DD::ZERO)).collect(), k);
-        let mut found = eigenvalues(&within, k)?;
-        found.sort_by(|a, b| {
-            b.abs2()
-                .re
-                .hi
-                .total_cmp(&a.abs2().re.hi)
-                .then(b.im.hi.total_cmp(&a.im.hi))
-        });
+        let mut found: Vec<C> = eigenvalues(&within, k)?
+            .into_iter()
+            .map(|mu| C::new(mu.re.mul_pwr2(unit), mu.im.mul_pwr2(unit)))
+            .collect();
+        found.sort_by(|a, b| b.mag().total_cmp(&a.mag()).then(b.im.hi.total_cmp(&a.im.hi)));
         // For an eigenvector y of A t, the disturbance x = F y returns as Q t y = mu Q A^-1 y, so the residual
         // |P x - mu x| / (|mu| |x|) is |(Q - F A) A^-1 y| / |y|, without the sizes of t
+        let scaled = |mu: &C| C::new(mu.re.mul_pwr2(1.0 / unit), mu.im.mul_pwr2(1.0 / unit));
         let residual = |mu: &C| {
-            let y = null_vector(&within, k, *mu);
+            let y = null_vector(&within, k, scaled(mu));
             beyond.length_of(&back.solve(&y)) / length(&y)
         };
         let change = |mu: &C| {
-            let d = last
-                .iter()
-                .map(|l| (*mu - *l).abs2().re.hi.sqrt())
-                .fold(f64::INFINITY, f64::min);
+            let d = last.iter().map(|l| (*mu - *l).mag()).fold(f64::INFINITY, f64::min);
             // a basis of all directions has the multipliers at the first turn
             if k == n || d == 0.0 {
                 0.0
             } else {
-                d / mu.abs2().re.hi.sqrt()
+                d / mu.mag()
             }
         };
         out.values = found[..count]
@@ -174,8 +177,8 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
                 .take_while(|mu| wanted == count && residual(mu) <= opts.tol && change(mu) <= opts.tol)
                 .count();
             let settled = &found[..wanted + more];
-            let off = |mu: &C| (*mu - C::one()).abs2().re.hi.sqrt();
-            let reach = settled.len() == n || settled.last().is_some_and(|mu| mu.abs2().re.hi.sqrt() <= 1.0 + 1e-6);
+            let off = |mu: &C| (*mu - C::one()).mag();
+            let reach = settled.len() == n || settled.last().is_some_and(|mu| mu.mag() <= 1.0 + 1e-6);
             out.neutral = reach.then(|| settled.iter().map(off).fold(f64::INFINITY, f64::min));
         }
         if out.converged {
@@ -200,7 +203,7 @@ struct SmallLu {
 
 impl SmallLu {
     fn factor(mut m: Vec<C>, k: usize) -> Self {
-        let size = |x: C| x.abs2().re.hi.sqrt();
+        let size = |x: C| x.mag();
         let largest = m.iter().map(|&x| size(x)).fold(0.0, nan_max);
         let least = if largest > 0.0 {
             (1e-32 * largest).max(1e-290)
@@ -252,7 +255,7 @@ fn null_vector(a: &[DD], k: usize, mu: C) -> Vec<C> {
     let lu = SmallLu::factor(m, k);
     (0..2).fold(vec![C::one(); k], |y, _| {
         let x = lu.solve(&y);
-        let top = x.iter().map(|x| x.abs2().re.hi.sqrt()).fold(0.0, nan_max);
+        let top = x.iter().map(|x| x.mag()).fold(0.0, nan_max);
         let scale = C::new(DD::ONE / DD::from_f64(top), DD::ZERO);
         x.into_iter().map(|x| x * scale).collect()
     })
@@ -418,7 +421,7 @@ fn product(a: &[DD], b: &[DD], k: usize) -> Vec<DD> {
 fn eigenvalues(a: &[DD], k: usize) -> Result<Vec<C>, String> {
     let zero = C::zero();
     let real = |x: DD| C::new(x, DD::ZERO);
-    let size = |x: C| x.abs2().re.hi.sqrt();
+    let size = |x: C| x.mag();
     let mut h: Vec<C> = a.iter().map(|&x| real(x)).collect();
     let largest = h.iter().map(|&x| size(x)).fold(0.0, nan_max);
     if largest == 0.0 {
@@ -608,7 +611,7 @@ mod tests {
             .iter()
             .fold(whole_of(&blocks[0]), |p, b| product(&whole_of(b), &p, 12));
         let mut all = eigenvalues(&formed, 12).unwrap();
-        all.sort_by(|a, b| b.abs2().re.hi.total_cmp(&a.abs2().re.hi));
+        all.sort_by(|a, b| b.mag().total_cmp(&a.mag()));
         let naive: Vec<Multiplier> = all[..7]
             .iter()
             .map(|c| Multiplier {
@@ -714,13 +717,17 @@ mod tests {
         assert!(!early.2 && early.1 > 1e-9 && end.2 && end.1 <= 1e-9);
     }
 
+    /// Pass criteria: of a zero block the multiplier is 0 and converged. By way of a factor of 2^-600 that the next
+    /// block takes back, and for blocks of the sizes 1e-170, 1e-140 and 1e170, the multipliers are within 1e-15 of their
+    /// size, and converged also when one of two directions is carried. The rates of 1e-200, 1 and 1e200 are within 1e-12.
+    /// A multiplier off by 1e-14 of its size, and the rate of one off by 1e-11, miss those limits.
     #[test]
     fn zero_and_tiny_factors() {
         let zero = spectrum(&[plain(2, &[0.0; 4])], 1, &opts(0)).unwrap();
         assert!(zero.converged && zero.values[0].re.hi == 0.0);
         let all = spectrum(&[plain(2, &[0.0; 4])], 1, &opts(usize::MAX)).unwrap();
         assert!(all.converged);
-        // a factor of 2^-600 on the way, taken back by the next piece
+        let near = |m: &Multiplier, want: f64| (m.re.hi / want - 1.0).abs() <= 1e-15 && m.im.hi == 0.0;
         let (small, large) = (2f64.powi(-600), 2f64.powi(600));
         let way = [
             plain(2, &[3.0 * small, 0.0, 0.0, 2.0 * small]),
@@ -728,15 +735,29 @@ mod tests {
         ];
         let m = spectrum(&way, 2, &opts(0)).unwrap();
         println!("by way of 2^-600: {} {}", m.values[0].re.hi, m.values[1].re.hi);
-        assert!((m.values[0].re.hi - 3.0).abs() < 1e-15 && (m.values[1].re.hi - 2.0).abs() < 1e-15);
-        for (size, ln) in [(1e-200, -460.51701859880916), (1e200, 460.51701859880916), (1.0, 0.0)] {
-            let m = Multiplier {
+        assert!(near(&m.values[0], 3.0) && near(&m.values[1], 2.0));
+        assert!(!near(&m.values[0], 3.0 * (1.0 + 1e-14)));
+        for size in [1e-170, 1e-140, 1e170] {
+            let m = spectrum(&[plain(2, &[2.0 * size, 0.0, 0.0, size / 4.0])], 1, &opts(0)).unwrap();
+            println!(
+                "of size {size:e}: {:e}, {} turns, converged {}",
+                m.values[0].re.hi, m.turns, m.converged
+            );
+            assert!(m.converged && near(&m.values[0], 2.0 * size));
+        }
+        let rate = |size: f64| {
+            Multiplier {
                 re: DD::from_f64(size),
                 im: DD::ZERO,
                 ..m.values[0]
-            };
-            assert!((m.rate(DD::ONE).hi - ln).abs() < 1e-12, "{size}");
+            }
+            .rate(DD::ONE)
+            .hi
+        };
+        for (size, ln) in [(1e-200, -460.51701859880916), (1e200, 460.51701859880916), (1.0, 0.0)] {
+            assert!((rate(size) - ln).abs() < 1e-12, "{size}");
         }
+        assert!(rate(1.0 + 1e-11).abs() >= 1e-12);
     }
 
     fn whole_of(b: &Block) -> Vec<DD> {
