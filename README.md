@@ -191,7 +191,7 @@ nothing of the problem. The solution and its derivatives are in double-double; t
 | `flow::Stepper::evolve`, `StepOpts` | adaptive steps of order 8 (DOP853), also bounded by an estimate of the spectral radius of f' at both ends of a step (`stable`, infinite for none), against the growth of a stiff system's fast modes in the matrix of the steps |
 | `Stepper::replay`, `linearize`, `Steps` | given steps taken again, bit for bit, and their exact derivative in the start and in the time |
 | `orbit::Pieces`, `Uniform` | the orbit in pieces, each with its own flow, and the linear map from the end of one to the start of the next: a change of grid, or the symmetry that closes the orbit |
-| `orbit::ClosedOrbit::solve`, `OrbitOpts` | Newton's method for the starts of the pieces and the time, on multisolver's damped loop; the time steps and the phase condition are chosen anew until the iterate is near |
+| `orbit::ClosedOrbit::solve`, `OrbitOpts` | Newton's method for the starts of the pieces and the time, on multisolver's damped loop; the time steps and the phase condition are chosen anew until the iterate is near, and from there one matrix serves the steps as long as each cuts the residual 10 times |
 | `ClosedOrbit` | the equations as a `Problem`, for multisolver's other solvers, and `factors`, their Newton matrix with the pieces eliminated |
 
 The method's published coefficients have 30 digits, which meet its order conditions to 3e-29. `scripts/dop853.py` refines

@@ -324,4 +324,6 @@ pub enum OrbitControl {
     PhaseKept,
     /// the test for a solution at rest with the motion as it is against a scaled correction
     RestUnweighted,
+    /// a new Newton matrix formed at every step
+    MatrixEach,
 }
