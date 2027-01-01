@@ -318,6 +318,8 @@ struct Kept<'s, G> {
     matrix: Option<Rc<Condensed>>,
     watch: &'s Watch,
     floor: f64,
+    /// form a matrix for every step, a control
+    each: bool,
     refused: bool,
     formed: usize,
 }
@@ -329,7 +331,7 @@ impl<'s, G: Fn(&[&[f64]]) -> Result<Condensed, String>> Source<Double, Watched<'
     fn get(&mut self, z: &[&[f64]]) -> Result<(Watched<'s>, bool), String> {
         let slow = self.watch.slow.take() | std::mem::take(&mut self.refused);
         if let Some(m) = &self.matrix {
-            let ended = self.watch.proven.get() && self.watch.size.get() <= self.floor;
+            let ended = self.watch.proven.get() && self.watch.size.get() <= self.floor && !self.each;
             if !slow || ended {
                 return Ok((Watched(m.clone(), self.watch), slow));
             }
@@ -643,6 +645,7 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
                 matrix: matrix.take().filter(|_| near && !self.forms_each()),
                 watch: &watch,
                 floor,
+                each: self.forms_each(),
                 refused: false,
                 formed: 0,
             };
@@ -663,14 +666,16 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
             report.matrices += source.formed;
             matrix = source.matrix;
             let small = |v: Option<&f64>| v.is_some_and(|&v| v <= opts.hold);
+            // a start at the floor ends the first round, whose small correction says that it is near
+            let least = if near { floor } else { floor.min(opts.hold) };
             let ended = match r.stop {
-                Stop::Floor { dz, .. } => dz <= floor,
-                Stop::Refused => watch.size.get() <= floor,
+                Stop::Floor { dz, .. } => dz <= least,
+                Stop::Refused => watch.size.get() <= least,
                 // out of steps, which says nothing while they still gain
-                Stop::MaxIter => watch.size.get() <= floor && watch.stalled.get(),
+                Stop::MaxIter => near && watch.size.get() <= least && watch.stalled.get(),
                 _ => false,
             };
-            report.at_floor = near && !r.converged && ended;
+            report.at_floor = !r.converged && ended;
             let (converged, stop) = (r.converged || report.at_floor, r.stop);
             let left_over = r.fnorm.last().copied().unwrap_or(0.0);
             let arrived = r.scale.last() == Some(&1.0) && small(r.dz_bar.last());
