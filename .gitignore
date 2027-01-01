@@ -1,2 +1,8 @@
 /target
+/python/target
+__pycache__/
+*.so
+*.pyd
+.pytest_cache/
+.ruff_cache/
 /lean/.lake

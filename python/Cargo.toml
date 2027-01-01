@@ -1,0 +1,27 @@
+[package]
+name = "multishoot-python"
+version = "16.0.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Python bindings of multishoot: steps of an autonomous system in double-double with their exact derivative, closed orbits and their growth rates"
+license = "BSD-3-Clause"
+repository = "https://github.com/nmoinvaz/multishoot"
+publish = false
+
+# Its own workspace, so that PyO3 and numpy stay out of the library's build and lock file.
+[workspace]
+
+[lib]
+name = "_multishoot"
+crate-type = ["cdylib"]
+
+[dependencies]
+multishoot = { path = ".." }
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+# macOS 27's dyld refuses an extension whose string table cargo's own strip has left misaligned
+strip = false

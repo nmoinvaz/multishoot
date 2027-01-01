@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "multishoot"
+version = "16.0.0"
+description = "Closed orbits, growth rates and exact derivatives of time steps in double-double, backed by the Rust crate multishoot"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.21"]
+
+[project.optional-dependencies]
+# multidouble for the README's example
+test = ["pytest", "mpmath", "multidouble @ git+https://github.com/nmoinvaz/multidouble@10.11.0#subdirectory=python"]
+
+[project.urls]
+Repository = "https://github.com/nmoinvaz/multishoot"
+
+[tool.maturin]
+python-source = "pysrc"
+module-name = "multishoot._multishoot"
