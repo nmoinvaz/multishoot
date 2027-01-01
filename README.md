@@ -200,6 +200,8 @@ them until the conditions hold beyond double-double.
 
 ![Three open pieces of a start closing into the orbit, and the error of its return falling to 1e-30 with the coefficients in full and stopping at 1e-16 with them in f64](docs/figures/orbit.svg)
 
+![The multipliers of an unstable wave on those of the formula, in the complex plane with the unit circle, and the growth rates they give](docs/figures/multipliers.svg)
+
 ### The layout
 
 | Item | What it does |

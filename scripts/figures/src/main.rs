@@ -5,7 +5,7 @@
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 
-use common::flows::{f as dd, Circle};
+use common::flows::{f as dd, q, Circle, Ring};
 use common::{perturbed, wave, Fnv, Planted, Rotor};
 use multishoot::control::FlowControl;
 use multishoot::flow::{StepOpts, Stepper, Steps};
@@ -20,7 +20,7 @@ use multishoot::multisolver::prec::{parts, widen};
 use multishoot::multisolver::quasi::QuasiOpts;
 use multishoot::multisolver::winding::WindOpts;
 use multishoot::multisolver::NewtonOpts;
-use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, Uniform};
+use multishoot::orbit::{ClosedOrbit, Closing, MultiplierOpts, Orbit, OrbitOpts, Uniform};
 use multishoot::periodic::{dmat, sin_cos_grid, sin_cos_pi, theta, Parity, Resampler, PI};
 use multishoot::plane::{orthonormalize, JetSource, Jets, Plane, Real};
 use multishoot::table::{Opts, SeriesSource, Table};
@@ -1345,13 +1345,66 @@ fn orbit(dir: &str) {
     );
 }
 
+/// the multipliers of the planted unstable wave on 16 points, found and by the formula
+fn multipliers(dir: &str) {
+    let flow = Ring::with(16, q(1.0, 20.0), 2.0, -2.0);
+    let (want, time) = (flow.multipliers(), flow.half_period());
+    let at = Orbit {
+        starts: (0..3).map(|j| flow.wave_at(j, 3)).collect(),
+        time,
+    };
+    let p = Uniform {
+        flow,
+        count: 3,
+        closing: Closing::Negative,
+    };
+    let tight = StepOpts {
+        rtol: 1e-22,
+        atol: 1e-24,
+        ..StepOpts::default()
+    };
+    let o = ClosedOrbit::new(&p, &at, tight).unwrap();
+    let m = o.multipliers(&at, 20, &MultiplierOpts::default()).unwrap();
+    assert!(m.converged);
+    let off = m.values.iter().map(|v| {
+        let near = want
+            .iter()
+            .map(|w| (v.re - w.re).hi.hypot((v.im - w.im).hi))
+            .fold(f64::INFINITY, f64::min);
+        near / v.re.hi.hypot(v.im.hi)
+    });
+    let worst = off.fold(0.0, f64::max);
+    println!(
+        "multipliers: off by {worst:.1e}, 1 met within {:.1e}",
+        m.neutral.unwrap()
+    );
+    save(
+        dir,
+        "multipliers",
+        obj(&[
+            (
+                "formula",
+                arr2(&want.iter().map(|w| vec![w.re.hi, w.im.hi]).collect::<Vec<_>>()),
+            ),
+            (
+                "found",
+                arr2(&m.values.iter().map(|v| vec![v.re.hi, v.im.hi]).collect::<Vec<_>>()),
+            ),
+            ("rates", arr(m.values.iter().map(|v| v.rate(time).hi))),
+            ("time", num(time.hi)),
+            ("worst", num(worst)),
+            ("neutral", num(m.neutral.unwrap())),
+        ]),
+    );
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().unwrap_or_else(|| "docs/figures/data".into());
     let only: Vec<String> = args.collect();
     let want = |n: &str| only.is_empty() || only.iter().any(|o| o == n);
     type Figure = (&'static str, fn(&str));
-    let figs: [Figure; 12] = [
+    let figs: [Figure; 13] = [
         ("backend", backend),
         ("layout", layout),
         ("taylor", taylor),
@@ -1364,6 +1417,7 @@ fn main() {
         ("periodic", periodic),
         ("fast", fast),
         ("orbit", orbit),
+        ("multipliers", multipliers),
     ];
     for (name, f) in figs {
         if want(name) {
