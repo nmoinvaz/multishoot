@@ -26,8 +26,10 @@
 //! - `far`: `Circle` in 3 pieces from the radii 1.35, 0.7 and 1.25, uneven angles and the time 20% short. The line
 //!   through the first start at right angles to f there passes 1.02 from the center and misses the orbit: converged, the
 //!   time within 1e-20.
-//! - `refusals`: the documented errors, and no orbit reported as found by a run cut short or by a tolerance of zero,
-//!   which ends with the time within 1e-20 and a correction below 1e-28.
+//! - `refusals`: the documented errors, and no orbit reported as found by a run cut short.
+//! - `floor`: with a tolerance of zero, on `Circle` and `Ring`, M = 8: converged at the floor, the time within 1e-20, a
+//!   correction below 1e-27, and no more matrices than with the default tolerances, which do not end at the floor. Cut
+//!   short after 1 to 16 steps, a run is at the floor only with a correction below 1e-27.
 //! - `waking`: a mode whose rate is zero at the start and 200 at the end: the spectral radius met is 190 to 210, and no
 //!   single step multiplies the mode, which decays, by more than 1.
 //! - `units`: y' = y over 1 and in a unit of time 2^660 times as long takes the same steps to the same bits.
@@ -54,7 +56,8 @@
 //! comparisons (`control_nan`). Four steps miss the bound on the step
 //! error and loose tolerances the closed form of `refusals` (`control_steps`). The power iteration without its first scaling, and an
 //! overflowing error estimate read as it is, miss `overflows`; the motion unweighted against a scaled correction misses
-//! `small_orbit`. A matrix formed at every step misses `reuse`.
+//! `small_orbit`. A matrix formed at every step misses `reuse`. A floor set at corrections of 1e-5 misses
+//! `floor`, and a run that ends far from the orbit is not at one.
 mod common;
 
 use common::flows::{f, Circle, Ring};
@@ -63,7 +66,7 @@ use multishoot::lane::DV;
 use multishoot::multidouble::linalg::DDLu;
 use multishoot::multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, Scaling};
 use multishoot::multisolver::prec::nan_max;
-use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, Pieces, Uniform};
+use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, OrbitReport, Pieces, Uniform};
 use multishoot::periodic::{sin_cos_pi, PI};
 use multishoot::{Double, Problem, DD};
 
@@ -262,7 +265,7 @@ fn derivatives() {
     }
 }
 
-fn solve<P: Pieces>(p: &P, start: &Orbit, steps: StepOpts) -> (Orbit, multishoot::orbit::OrbitReport) {
+fn solve<P: Pieces>(p: &P, start: &Orbit, steps: StepOpts) -> (Orbit, OrbitReport) {
     let opts = OrbitOpts {
         steps,
         ..OrbitOpts::default()
@@ -722,20 +725,6 @@ fn refusals() {
         time: DD::ONE,
     };
     assert!(ClosedOrbit::new(&rest, &zero, StepOpts::default()).is_err());
-    // a tolerance below the floor: refused, with the orbit found and its error told
-    let mut floor = OrbitOpts {
-        steps: tight(),
-        ..OrbitOpts::default()
-    };
-    (floor.newton.tol, floor.newton.tol_dz) = (0.0, 0.0);
-    let (o, r) = ClosedOrbit::solve(&p, &start, &floor).unwrap();
-    println!(
-        "no tolerance: correction {:.1e}, step error {:.2}, {:?}",
-        r.correction,
-        r.step_error,
-        r.newton.last().unwrap().stop
-    );
-    assert!(!r.converged && r.correction < 1e-28 && r.step_error < 2.0 && (o.time - PI).hi.abs() <= 1e-20);
     let one = OrbitOpts {
         rounds: 1,
         ..OrbitOpts::default()
@@ -798,6 +787,92 @@ fn reuse() {
 #[test]
 fn control_reuse() {
     assert!(matrices(true).iter().all(|&(n, _)| n > 3));
+}
+
+/// a run with the default tolerances and one with none: their reports and the error of the second one's time
+fn to_floor<P: Pieces>(
+    p: &P,
+    start: &Orbit,
+    time: DD,
+    set: impl Fn(&mut OrbitOpts),
+) -> (OrbitReport, OrbitReport, f64) {
+    let opts = OrbitOpts {
+        steps: tight(),
+        ..OrbitOpts::default()
+    };
+    let mut none = opts;
+    (none.newton.tol, none.newton.tol_dz) = (0.0, 0.0);
+    set(&mut none);
+    let mut o = ClosedOrbit::new(p, start, tight()).unwrap();
+    let usual = o.run(start, &opts).unwrap().1;
+    let (x, r) = o.run(start, &none).unwrap();
+    let miss = (x.time - time).hi.abs();
+    println!(
+        "no tolerance: converged {}, at the floor {}, correction {:.1e}, {} matrices (usually {}), off by {miss:.1e}",
+        r.converged, r.at_floor, r.correction, r.matrices, usual.matrices
+    );
+    (usual, r, miss)
+}
+
+fn circle_to_floor(set: impl Fn(&mut OrbitOpts)) -> (OrbitReport, OrbitReport, f64) {
+    let p = Uniform {
+        flow: Circle,
+        count: 3,
+        closing: Closing::Negative,
+    };
+    to_floor(&p, &pushed(&p, |j| on_circle(j, 3), PI, 0.05, 0.95), PI, set)
+}
+
+#[test]
+fn floor() {
+    let p = Uniform {
+        flow: Ring::new(8),
+        count: 2,
+        closing: Closing::Negative,
+    };
+    let ring = to_floor(
+        &p,
+        &pushed(&p, |j| on_ring(8, j, 2), ring_time(), 0.05, 0.95),
+        ring_time(),
+        |_| (),
+    );
+    for (usual, r, miss) in [circle_to_floor(|_| ()), ring] {
+        assert!(usual.converged && !usual.at_floor);
+        assert!(r.converged && r.at_floor && r.correction <= 1e-27 && r.step_error < 2.0);
+        assert!(miss <= 1e-20 && r.matrices <= usual.matrices);
+    }
+}
+
+/// a run cut short after any number of steps is at the floor only when it is
+#[test]
+fn floor_cut_short() {
+    let p = Uniform {
+        flow: Ring::new(8),
+        count: 2,
+        closing: Closing::Negative,
+    };
+    let start = pushed(&p, |j| on_ring(8, j, 2), ring_time(), 0.05, 0.95);
+    let mut falling = 0;
+    for steps in 1..=16 {
+        for cut in [0.0, 10.0] {
+            let (_, r, _) = to_floor(&p, &start, ring_time(), |o| {
+                (o.newton.max_iter, o.newton.floor_cut) = (steps, cut);
+            });
+            assert!(!r.at_floor || r.correction <= 1e-27, "{steps} steps");
+            falling += usize::from(!r.at_floor && r.correction <= 1e-12);
+        }
+    }
+    assert!(falling > 0, "no run was cut short below 1e-12");
+}
+
+#[test]
+fn control_floor() {
+    // a step that cuts max |F| by less than 1e9 taken for the floor: near the orbit it is called one, and misses the
+    // time, and far from it, where corrections are up to 1e-2, it is not
+    let (_, near, miss) = circle_to_floor(|o| (o.newton.floor_dz, o.newton.floor_cut) = (1e-5, 1e9));
+    assert!(near.at_floor && miss > 1e-20);
+    let (_, far, _) = circle_to_floor(|o| (o.newton.floor_dz, o.newton.floor_cut) = (1e-2, 1e9));
+    assert!(!far.at_floor && !far.converged);
 }
 
 /// y' = a, whatever y is
