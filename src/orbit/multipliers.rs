@@ -9,7 +9,7 @@
 //! iteration on a product, as the discrete QR methods for Lyapunov exponents do: Dieci, Russell and Van Vleck, SIAM J.
 //! Numer. Anal. 34 (1997) 402), and the multipliers are the eigenvalues of a matrix of the basis' size.
 use super::{Block, ClosedOrbit, Orbit, Pieces};
-use crate::bits::pow2;
+use crate::bits::{ilog2, pow2};
 use crate::plane::{Complex, Real};
 use multidouble::dd::{DdAcc, DD};
 use multidouble::dot::dd_matmul;
@@ -25,7 +25,7 @@ pub struct MultiplierOpts {
     pub extra: usize,
     /// turns around the orbit at most (default 60)
     pub turns: usize,
-    /// the change of a multiplier in the last turn, relative to it, at which it counts as found (default 1e-20)
+    /// the residual and the change at which a multiplier counts as found ([`Multiplier`], default 1e-20)
     pub tol: f64,
 }
 
@@ -44,17 +44,25 @@ impl Default for MultiplierOpts {
 pub struct Multiplier {
     pub re: DD,
     pub im: DD,
-    /// its change in the last turn, relative to it
+    /// How far its disturbance x returns from mu x after a turn: |P x - mu x| / (|mu| |x|). It is not small while the
+    /// directions carried do not hold the disturbance, even when the multiplier itself no longer moves.
+    pub residual: f64,
+    /// Its change in the last turn, relative to it. Where disturbances of different growth are nearly parallel, the
+    /// multiplier is off by many times the residual, and its change shows that.
     pub change: f64,
 }
 
 impl Multiplier {
-    fn square(&self) -> DD {
-        self.re * self.re + self.im * self.im
-    }
     /// the growth rate per unit of time of an orbit that closes after `time`: ln|mu| / time
     pub fn rate(&self, time: DD) -> DD {
-        self.square().ln().mul_pwr2(0.5) / time
+        // the squares of parts scaled by a power of two stay in range
+        let largest = nan_max(self.re.hi.abs(), self.im.hi.abs());
+        if largest == 0.0 {
+            return DD::from_f64(f64::NEG_INFINITY);
+        }
+        let scale = pow2(-ilog2(largest).clamp(-1022, 1022));
+        let (x, y) = (self.re.mul_pwr2(scale), self.im.mul_pwr2(scale));
+        ((x * x + y * y).ln().mul_pwr2(0.5) - DD::from_f64(scale).ln()) / time
     }
 }
 
@@ -63,7 +71,7 @@ impl Multiplier {
 pub struct Multipliers {
     /// the multipliers wanted, the largest modulus first
     pub values: Vec<Multiplier>,
-    /// whether each changed by at most the tolerance in the last turn
+    /// whether the residual and the change of each are at most the tolerance
     pub converged: bool,
     /// the turns taken
     pub turns: usize,
@@ -89,9 +97,9 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
     if count == 0 || count > n {
         return Err(format!("multipliers: {count} wanted of an orbit of {n} unknowns"));
     }
-    let k = (count + opts.extra).min(n);
-    let mut q = Basis::start(n, k);
+    let k = count.saturating_add(opts.extra).min(n);
     let mut last: Vec<C> = Vec::new();
+    let mut q = Basis::start(n, k);
     let mut out = Multipliers {
         values: Vec::new(),
         converged: false,
@@ -105,8 +113,23 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
             let r = q.advance(b)?;
             t = product(&r, &t, k);
         }
-        // on the basis the turn is from^T q t
-        let mut found = eigenvalues(&product(&from.against(&q), &t, k), k)?;
+        // A turn takes the basis F to Q t. Within F it is the matrix A t with A = F^T Q, which turns into signs as the
+        // columns settle in the order of their growth. What rounding leaves below A's diagonal changes a multiplier by
+        // its own size only, but it would meet the largest entries of t here, so it is cleared first.
+        let on = from.against(&q);
+        let signs: Vec<DD> = (0..k * k)
+            .map(|p| {
+                if p % k < p / k && on[p].hi.abs() <= 1e-28 {
+                    DD::ZERO
+                } else {
+                    on[p]
+                }
+            })
+            .collect();
+        let within = product(&signs, &t, k);
+        let beyond = q.beyond(&from, &on);
+        let back = SmallLu::factor(signs.iter().map(|&x| C::new(x, DD::ZERO)).collect(), k);
+        let mut found = eigenvalues(&within, k)?;
         found.sort_by(|a, b| {
             b.abs2()
                 .re
@@ -114,36 +137,125 @@ fn spectrum(blocks: &[Block], count: usize, opts: &MultiplierOpts) -> Result<Mul
                 .total_cmp(&a.abs2().re.hi)
                 .then(b.im.hi.total_cmp(&a.im.hi))
         });
+        // For an eigenvector y of A t, the disturbance x = F y returns as Q t y = mu Q A^-1 y, so the residual
+        // |P x - mu x| / (|mu| |x|) is |(Q - F A) A^-1 y| / |y|, without the sizes of t
+        let residual = |mu: &C| {
+            let y = null_vector(&within, k, *mu);
+            beyond.length_of(&back.solve(&y)) / length(&y)
+        };
         let change = |mu: &C| {
             let d = last
                 .iter()
-                .map(|l| (*mu - *l).abs2().re.hi)
+                .map(|l| (*mu - *l).abs2().re.hi.sqrt())
                 .fold(f64::INFINITY, f64::min);
-            (d / mu.abs2().re.hi).sqrt()
+            // a basis of all directions has the multipliers at the first turn
+            if k == n || d == 0.0 {
+                0.0
+            } else {
+                d / mu.abs2().re.hi.sqrt()
+            }
         };
-        // a basis of all directions has the multipliers at the first turn
-        let whole = k == n;
         out.values = found[..count]
             .iter()
             .map(|mu| Multiplier {
                 re: mu.re,
                 im: mu.im,
-                change: if whole { 0.0 } else { change(mu) },
+                residual: residual(mu),
+                change: change(mu),
             })
             .collect();
         out.turns = turn;
-        out.converged = out.values.iter().all(|v| v.change <= opts.tol);
-        let settled = found.iter().take_while(|mu| whole || change(mu) <= opts.tol).count();
-        let off = |mu: &C| (*mu - C::one()).abs2().re.hi.sqrt();
-        let reach = whole || settled > 0 && found[settled - 1].abs2().re.hi.sqrt() <= 1.0 + 1e-6;
-        out.neutral = reach.then(|| found[..settled].iter().map(off).fold(f64::INFINITY, f64::min));
-        last = found;
+        let settles = |v: &Multiplier| v.residual <= opts.tol && v.change <= opts.tol;
+        out.converged = out.values.iter().all(settles);
+        if out.converged || turn == opts.turns {
+            let wanted = out.values.iter().take_while(|v| settles(v)).count();
+            let more = found[count..]
+                .iter()
+                .take_while(|mu| wanted == count && residual(mu) <= opts.tol && change(mu) <= opts.tol)
+                .count();
+            let settled = &found[..wanted + more];
+            let off = |mu: &C| (*mu - C::one()).abs2().re.hi.sqrt();
+            let reach = settled.len() == n || settled.last().is_some_and(|mu| mu.abs2().re.hi.sqrt() <= 1.0 + 1e-6);
+            out.neutral = reach.then(|| settled.iter().map(off).fold(f64::INFINITY, f64::min));
+        }
         if out.converged {
             break;
         }
+        last = found;
+    }
+    Ok(out)
+}
+
+fn length(y: &[C]) -> f64 {
+    y.iter().fold(DD::ZERO, |s, y| s + y.abs2().re).hi.sqrt()
+}
+
+/// The LU factors of a k x k matrix, row by row, with partial pivoting. A pivot below the rounding of the largest entry
+/// is replaced by that rounding.
+struct SmallLu {
+    k: usize,
+    m: Vec<C>,
+    order: Vec<usize>,
+}
+
+impl SmallLu {
+    fn factor(mut m: Vec<C>, k: usize) -> Self {
+        let size = |x: C| x.abs2().re.hi.sqrt();
+        let largest = m.iter().map(|&x| size(x)).fold(0.0, nan_max);
+        let least = if largest > 0.0 {
+            (1e-32 * largest).max(1e-290)
+        } else {
+            1.0
+        };
+        let mut order: Vec<usize> = (0..k).collect();
+        for c in 0..k {
+            let p = (c..k)
+                .max_by(|&i, &j| size(m[i * k + c]).total_cmp(&size(m[j * k + c])))
+                .unwrap_or(c);
+            if p != c {
+                (0..k).for_each(|j| m.swap(p * k + j, c * k + j));
+                order.swap(p, c);
+            }
+            if size(m[c * k + c]) < least {
+                m[c * k + c] = C::new(DD::from_f64(least), DD::ZERO);
+            }
+            for i in c + 1..k {
+                let l = m[i * k + c] / m[c * k + c];
+                m[i * k + c] = l;
+                for j in c + 1..k {
+                    m[i * k + j] = m[i * k + j] - l * m[c * k + j];
+                }
+            }
+        }
+        SmallLu { k, m, order }
     }
 
-    Ok(out)
+    fn solve(&self, y: &[C]) -> Vec<C> {
+        let (k, m) = (self.k, &self.m);
+        let mut x: Vec<C> = self.order.iter().map(|&i| y[i]).collect();
+        for i in 1..k {
+            x[i] = (0..i).fold(x[i], |s, j| s - m[i * k + j] * x[j]);
+        }
+        for i in (0..k).rev() {
+            x[i] = (i + 1..k).fold(x[i], |s, j| s - m[i * k + j] * x[j]) / m[i * k + i];
+        }
+        x
+    }
+}
+
+/// A vector y with (a - mu) y = 0 for an eigenvalue mu of the real k x k matrix a, by two steps of inverse iteration
+fn null_vector(a: &[DD], k: usize, mu: C) -> Vec<C> {
+    let mut m: Vec<C> = a.iter().map(|&x| C::new(x, DD::ZERO)).collect();
+    for i in 0..k {
+        m[i * k + i] = m[i * k + i] - mu;
+    }
+    let lu = SmallLu::factor(m, k);
+    (0..2).fold(vec![C::one(); k], |y, _| {
+        let x = lu.solve(&y);
+        let top = x.iter().map(|x| x.abs2().re.hi.sqrt()).fold(0.0, nan_max);
+        let scale = C::new(DD::ONE / DD::from_f64(top), DD::ZERO);
+        x.into_iter().map(|x| x * scale).collect()
+    })
 }
 
 /// k orthonormal columns of n rows, stored row by row as the blocks are
@@ -204,34 +316,68 @@ impl Basis {
         (0..self.k * o.k).map(|p| self.dot(p / o.k, o, p % o.k)).collect()
     }
 
-    /// Gram-Schmidt, each column's projections removed twice. A column that vanishes is replaced by another direction,
-    /// with zeros in R: its multiplier is zero.
+    /// self - from on: what of the columns is not in the span of `from`, whose product with them is `on`
+    fn beyond(&self, from: &Basis, on: &[DD]) -> Basis {
+        let k = self.k;
+        let v = (0..self.n * k).map(|p| {
+            let (i, c) = (p / k, p % k);
+            (0..k)
+                .fold(DdAcc::zero().add(self.v[p]), |s, j| {
+                    s.add_prod(-from.v[i * k + j], on[j * k + c])
+                })
+                .finish()
+        });
+        Basis {
+            n: self.n,
+            k,
+            v: v.collect(),
+        }
+    }
+
+    /// the length of the columns' combination y
+    fn length_of(&self, y: &[C]) -> f64 {
+        let row = |i: usize| (0..self.k).fold(C::zero(), |s, j| s + y[j] * C::new(self.v[i * self.k + j], DD::ZERO));
+        length(&(0..self.n).map(row).collect::<Vec<_>>())
+    }
+
+    /// Gram-Schmidt, each column's projections removed twice, and again while more than half of it goes. What a column
+    /// keeps of a faster one grows by their ratio in the next turn. A column that vanishes is replaced by another
+    /// direction, with zeros in R: its multiplier is zero.
     fn orthonormalize(&mut self) -> Vec<DD> {
         let k = self.k;
         let mut r = vec![DD::ZERO; k * k];
         for c in 0..k {
             let mut instead = 0;
             loop {
-                for _ in 0..2 {
-                    for p in 0..c {
-                        let d = self.dot(p, self, c);
-                        for i in 0..self.n {
-                            self.v[i * k + c] = self.v[i * k + c] - d * self.v[i * k + p];
+                let largest = (0..self.n).map(|i| self.v[i * k + c].hi.abs()).fold(0.0, nan_max);
+                if largest > 0.0 {
+                    // a power of two that keeps the squares in range
+                    let scale = pow2(-ilog2(largest).clamp(-1022, 1022));
+                    self.each(c, |v| v.mul_pwr2(scale));
+                    let mut size = self.dot(c, self, c).sqrt();
+                    for pass in 0..4 {
+                        for p in 0..c {
+                            let d = self.dot(p, self, c);
+                            for i in 0..self.n {
+                                self.v[i * k + c] = self.v[i * k + c] - d * self.v[i * k + p];
+                            }
+                            if instead == 0 {
+                                r[p * k + c] = r[p * k + c] + d.mul_pwr2(1.0 / scale);
+                            }
                         }
+                        let before = size;
+                        size = self.dot(c, self, c).sqrt();
+                        if pass > 0 && size.hi > 0.5 * before.hi || size.hi == 0.0 {
+                            break;
+                        }
+                    }
+                    if size.hi > 0.0 {
+                        self.each(c, |v| v / size);
                         if instead == 0 {
-                            r[p * k + c] = r[p * k + c] + d;
+                            r[c * k + c] = size.mul_pwr2(1.0 / scale);
                         }
+                        break;
                     }
-                }
-                let size = self.dot(c, self, c).sqrt();
-                if size.hi > 1e-140 {
-                    for i in 0..self.n {
-                        self.v[i * k + c] = self.v[i * k + c] / size;
-                    }
-                    if instead == 0 {
-                        r[c * k + c] = size;
-                    }
-                    break;
                 }
                 for i in 0..self.n {
                     self.v[i * k + c] = if i == instead { DD::ONE } else { DD::ZERO };
@@ -240,6 +386,12 @@ impl Basis {
             }
         }
         r
+    }
+
+    fn each(&mut self, c: usize, f: impl Fn(DD) -> DD) {
+        for v in self.v.iter_mut().skip(c).step_by(self.k) {
+            *v = f(*v);
+        }
     }
 }
 
@@ -462,6 +614,7 @@ mod tests {
             .map(|c| Multiplier {
                 re: c.re,
                 im: c.im,
+                residual: 0.0,
                 change: 0.0,
             })
             .collect();
@@ -474,13 +627,20 @@ mod tests {
     }
 
     /// Pass criteria: eigenvalues 10^6 ... 10^-5, also by way of a growth that differs by 10^8 between the directions,
-    /// within 1e-15. Of the eigenvalues 10^20, 10^15, ..., 10^-35 the 7 largest within 1e-6, where the product formed,
+    /// within 1e-15, which a list with one of them off by 1e-14 misses. Of the eigenvalues 10^20, 10^15, ..., 10^-35 the 7 largest within 1e-6, where the product formed,
     /// the control, misses that. The blocks' own rounding, 1e-32 of entries of 10^16 against the factor 10^-8 of the
     /// seventh, leaves 1e-8 at best.
     #[test]
     fn chains() {
         let n = 12;
         assert!(off("even", &[(0..n).map(|i| 6 - i).collect(), vec![0; 12], vec![0; 12]]).0 <= 1e-15);
+        let wrong = [1.0, 1.0 + 1e-14].map(|x| Multiplier {
+            re: DD::from_f64(x),
+            im: DD::ZERO,
+            residual: 0.0,
+            change: 0.0,
+        });
+        assert!(worst(&wrong, &[DD::ONE; 2]) > 1e-15);
         let there = |s: i32| (0..n).map(|i| s * [4, -4, 2][i as usize % 3]).collect();
         assert!(off("uneven", &[there(1), (0..n).map(|i| 6 - i).collect(), there(-1)]).0 <= 1e-15);
         let steep: Vec<i32> = (0..n).map(|i| 20 - 5 * i).collect();
@@ -492,6 +652,91 @@ mod tests {
             ],
         );
         assert!(carried <= 1e-6 && formed > 1e-6);
+    }
+
+    /// a block from its entries, row by row
+    fn plain(n: usize, a: &[f64]) -> Block {
+        Block {
+            rows: n,
+            cols: n,
+            a: (a.to_vec(), vec![0.0; n * n]),
+            by_time: vec![DD::ZERO; n],
+        }
+    }
+
+    fn opts(extra: usize) -> MultiplierOpts {
+        MultiplierOpts {
+            extra,
+            ..MultiplierOpts::default()
+        }
+    }
+
+    /// The pair 1 +- i beside 1 and 1: one real column turns within the pair, and its multiplier is 1 at every turn
+    #[test]
+    fn a_split_pair_is_not_converged() {
+        #[rustfmt::skip]
+        let b = plain(4, &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 1.0]);
+        let one = spectrum(std::slice::from_ref(&b), 1, &opts(0)).unwrap();
+        println!("one column: {} converged {}", one.values[0].re.hi, one.converged);
+        assert!(!one.converged && one.neutral.is_none());
+        // beside them a third column, which settles by a factor of sqrt 2 a turn
+        let m = spectrum(&[b], 2, &MultiplierOpts { turns: 200, ..opts(1) }).unwrap();
+        assert!(
+            m.converged && (m.values[0].re - DD::ONE).hi.abs() < 1e-18 && (m.values[0].im.hi.abs() - 1.0).abs() < 1e-15
+        );
+    }
+
+    /// Multipliers 1, 1/2 and 1/4 with disturbances nearly parallel: where the residual alone reaches the tolerance the
+    /// first is off by more than 1000 times that, and where both do by less.
+    #[test]
+    fn nearly_parallel() {
+        let b = plain(3, &[1.0, 3e7, 2e7, 0.0, 0.5, 5e7, 0.0, 0.0, 0.25]);
+        let run = |turns: usize| {
+            let o = MultiplierOpts {
+                extra: 0,
+                turns,
+                tol: 1e-12,
+            };
+            let m = spectrum(std::slice::from_ref(&b), 1, &o).unwrap();
+            (
+                m.values[0].residual,
+                (m.values[0].re - DD::ONE).hi.abs(),
+                m.converged,
+                m.turns,
+            )
+        };
+        let early = (1..200).map(run).find(|m| m.0 <= 1e-12).unwrap();
+        let end = run(200);
+        println!(
+            "residual small after {} turns, off by {:.1e}; converged after {}, {:.1e}",
+            early.3, early.1, end.3, end.1
+        );
+        assert!(!early.2 && early.1 > 1e-9 && end.2 && end.1 <= 1e-9);
+    }
+
+    #[test]
+    fn zero_and_tiny_factors() {
+        let zero = spectrum(&[plain(2, &[0.0; 4])], 1, &opts(0)).unwrap();
+        assert!(zero.converged && zero.values[0].re.hi == 0.0);
+        let all = spectrum(&[plain(2, &[0.0; 4])], 1, &opts(usize::MAX)).unwrap();
+        assert!(all.converged);
+        // a factor of 2^-600 on the way, taken back by the next piece
+        let (small, large) = (2f64.powi(-600), 2f64.powi(600));
+        let way = [
+            plain(2, &[3.0 * small, 0.0, 0.0, 2.0 * small]),
+            plain(2, &[large, 0.0, 0.0, large]),
+        ];
+        let m = spectrum(&way, 2, &opts(0)).unwrap();
+        println!("by way of 2^-600: {} {}", m.values[0].re.hi, m.values[1].re.hi);
+        assert!((m.values[0].re.hi - 3.0).abs() < 1e-15 && (m.values[1].re.hi - 2.0).abs() < 1e-15);
+        for (size, ln) in [(1e-200, -460.51701859880916), (1e200, 460.51701859880916), (1.0, 0.0)] {
+            let m = Multiplier {
+                re: DD::from_f64(size),
+                im: DD::ZERO,
+                ..m.values[0]
+            };
+            assert!((m.rate(DD::ONE).hi - ln).abs() < 1e-12, "{size}");
+        }
     }
 
     fn whole_of(b: &Block) -> Vec<DD> {
