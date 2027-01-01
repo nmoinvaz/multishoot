@@ -584,6 +584,12 @@ cd lean && lake exe cache get && lake build
    sec. II.10, [doi:10.1007/978-3-540-78862-1](https://doi.org/10.1007/978-3-540-78862-1). The method DOP853 of the
    closed orbits' steps.
 
+## Python
+
+The folder `python` has bindings for numpy arrays and equations written as Python functions: time steps with their exact
+derivative, closed orbits and their growth rates ([python/README.md](python/README.md)). From a clone,
+`pip install ./python`.
+
 ## Related crates
 
 - [multidouble](https://github.com/nmoinvaz/multidouble) is the double-, quad- and octo-double arithmetic this crate
