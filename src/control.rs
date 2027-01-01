@@ -307,6 +307,10 @@ pub enum FlowControl {
     RadiusUntraced,
     /// no step refused for the spectral radius at its end
     RadiusAtStart,
+    /// the vectors of the power iteration scaled to norm 1 without the power of two that keeps their squares in range
+    RadiusUnscaled,
+    /// an error estimate whose square does not fit read as it comes out
+    ErrorUnbounded,
 }
 
 /// A deliberate error of the closed orbit's equations ([`crate::orbit::ClosedOrbit::set_control`])
@@ -318,4 +322,6 @@ pub enum OrbitControl {
     TangentUnjoined,
     /// the plane of the phase condition kept as the start gives it, however far that is from the orbit
     PhaseKept,
+    /// the test for a solution at rest with the motion as it is against a scaled correction
+    RestUnweighted,
 }
