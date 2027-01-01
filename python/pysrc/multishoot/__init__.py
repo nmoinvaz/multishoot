@@ -9,7 +9,8 @@ such arrays to numpy, so its results pass as they are. A single number is a floa
 - ``evolve``: the solution after a time, by steps of order 8 chosen by their error;
 - ``linearize``: the exact derivative of given steps by the start and by the time;
 - ``closed_orbit``: an orbit that returns to itself, or to its negative, and its unknown period, by multiple shooting;
-  the result's ``multipliers`` are the growth of small disturbances around it;
+  the result's ``multipliers`` are the growth of small disturbances around it, and ``time_drift`` says how well the
+  equations fix its time;
 - ``spectrum``, ``resample``: a periodic field's Fourier coefficients, and its values on another grid.
 
 An exception raised in a function ends the run and is raised again from the call. The boundary-value engine of the Rust

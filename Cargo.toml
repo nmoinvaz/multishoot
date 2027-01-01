@@ -31,8 +31,9 @@ multidouble = "10.5.1"
 # and observer, and series_given; 0.7.0: on multidouble 8.0.0; 0.8.0: on multidouble 9.0.0; 0.9.0: on multidouble
 # 10.0.0; 0.10.0: a branch continued in its parameter by the caller's solve, and the rule that stops a slow run early;
 # 0.11.0: a small refused step that still cuts max |F| is halved, not taken for the floor; 0.12.0: tol_dz stops a run
-# only after a solve that converged, and gcr ends when its Krylov space is exhausted
-multisolver = "0.12.0"
+# only after a solve that converged, and gcr ends when its Krylov space is exhausted; 0.12.1: the weak directions of
+# any matrix that solves with its transpose, and a number's drift along them
+multisolver = "0.12.1"
 rayon = "1.10"
 
 [features]

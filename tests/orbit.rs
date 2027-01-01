@@ -43,6 +43,13 @@
 //! - `small_orbit`: `Circle` in a unit 2^100 times as long, with Newton's corrections scaled by the iterates: as `period`.
 //! - `reuse`: from starts 5% off on both sides, on `Circle` and `Ring`, M = 8: no matrix is formed once the iterate is near,
 //!   so at most 3 in all, and the time is within 1e-20.
+//! - `transposed`: `factors` solves with its transpose as the transposed dense Jacobian does, within 1e-24 of the
+//!   solution's size, on `Ring` in 3 pieces and on alternating grids. The solution of the matrix itself misses that.
+//! - `time_drift`: the circle whose angular speed is 1 + a, with a' = -e a, has the orbit a = 0 alone. A residual r_j in a
+//!   after each of S pieces moves a by sum_j r_j / (e T) and the time by sum_j r_j / e to leading order, so at most by
+//!   sqrt(S) / e for a residual of norm 1. At e = 1e-8 in 3 pieces `most` is that within 1e-6, all of it along the
+//!   weakest direction within 1e-6, and a solve to a residual below 1e-12 keeps an a of 1e-5 and misses the period by as
+//!   much. At e = 1, `most` is below 10.
 //! - `damping`: a rule of Newton's method without corrections to read is refused.
 //! - `bits`: the solution of `Ring`, M = 8, in 2 pieces has the digest recorded on aarch64, on every backend.
 //!
@@ -67,6 +74,7 @@ use multishoot::lane::DV;
 use multishoot::multidouble::linalg::DDLu;
 use multishoot::multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, Scaling};
 use multishoot::multisolver::prec::nan_max;
+use multishoot::multisolver::subspace::Inverse;
 use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, OrbitReport, Pieces, Uniform};
 use multishoot::periodic::{sin_cos_pi, PI};
 use multishoot::{Double, Problem, DD};
@@ -939,6 +947,125 @@ fn extremes() {
         println!("speed {speed:.1e}: phase row {row:.1e}");
         assert!(ld == 8 && row.is_normal() && o.residual(&[&z[0], &z[1]], false).unwrap()[1] == DD::ZERO);
     }
+}
+
+/// the largest difference of a solve with the transposed matrix from the dense Jacobian's, over the solution's size
+fn off_transposed<P: Pieces>(p: &P, at: &Orbit, transposed: bool) -> f64 {
+    let o = ClosedOrbit::new(p, at, StepOpts::default()).unwrap();
+    let z = ClosedOrbit::<P>::pack(at);
+    let z = [&z[0][..], &z[1][..]];
+    let (c, ld) = o.jacobian(&z, false).unwrap();
+    let n = c[0].len() / ld;
+    let b: Vec<DD> = (0..n)
+        .map(|i| f(1.0 + (7 * i % 5) as f64) / f(3.0 + i as f64))
+        .collect();
+    let (mut hi, mut lo) = (vec![0.0; ld * n], vec![0.0; ld * n]);
+    for i in 0..n {
+        for j in 0..n {
+            (hi[i * ld + j], lo[i * ld + j]) = (c[0][j * ld + i], c[1][j * ld + i]);
+        }
+    }
+    let mut want = b.clone();
+    DDLu::factor(n, ld, hi, lo, false).unwrap().solve(&mut want);
+    let m = o.factors(&z).unwrap();
+    let got = if transposed { m.solve_t(&b) } else { m.solve(&b) };
+    apart(&got, &want) / want.iter().fold(0.0, |a, v| nan_max(a, v.hi.abs()))
+}
+
+#[test]
+fn transposed() {
+    let ring = Uniform {
+        flow: Ring::new(8),
+        count: 3,
+        closing: Closing::Negative,
+    };
+    let start = pushed(&ring, |j| on_ring(8, j, 3), ring_time(), 0.05, 0.95);
+    let (off, wrong) = (
+        off_transposed(&ring, &start, true),
+        off_transposed(&ring, &start, false),
+    );
+    let two = Alternating::new();
+    let grids = off_transposed(&two, &pushed(&two, on_two_grids, ring_time(), 0.05, 0.95), true);
+    println!("transposed: off by {off:.1e}, on two grids {grids:.1e}, not transposed {wrong:.1e}");
+    assert!(off <= 1e-24 && grids <= 1e-24);
+    assert!(wrong > 1e-24);
+}
+
+/// the circle r = 1 at the angular speed 1 + a, with a' = -e a
+struct Loose(f64);
+
+impl Flow for Loose {
+    type Stage = [DD; 3];
+    fn len(&self) -> usize {
+        3
+    }
+    fn rhs(&self, u: &[DD]) -> (Vec<DD>, [DD; 3]) {
+        let (x, y, a) = (u[0], u[1], u[2]);
+        let (s, w) = (DD::ONE - x * x - y * y, DD::ONE + a);
+        (vec![x * s - y * w, y * s + x * w, a.mul_f(-self.0)], [x, y, a])
+    }
+    fn tangent(&self, at: &[DD; 3], z: &[DV], w: usize, out: &mut [DV]) {
+        let [x, y, a] = at.map(DV::splat);
+        let one = DV::splat(DD::ONE);
+        let (s, speed) = (one - x * x - y * y, one + a);
+        for v in 0..w {
+            let (dx, dy, da) = (z[v], z[w + v], z[2 * w + v]);
+            let ds = (x * dx + y * dy).mul_pwr2(-2.0);
+            out[v] = dx * s + x * ds - dy * speed - y * da;
+            out[w + v] = dy * s + y * ds + dx * speed + x * da;
+            out[2 * w + v] = da * DV::splat(f(-self.0));
+        }
+    }
+}
+
+#[test]
+fn time_drift() {
+    let of = |e: f64| Uniform {
+        flow: Loose(e),
+        count: 3,
+        closing: Closing::Same,
+    };
+    let at = |j: usize, a: f64| {
+        let (s, c) = sin_cos_pi(2 * j as i64, 3);
+        vec![c, s, f(a)]
+    };
+    let orbit = |a: f64| Orbit {
+        starts: (0..3).map(|j| at(j, a)).collect(),
+        time: PI.mul_f(2.0) / f(1.0 + a),
+    };
+    let drift = |e: f64| {
+        let p = of(e);
+        let o = ClosedOrbit::new(&p, &orbit(0.0), tight()).unwrap();
+        o.time_drift(&orbit(0.0), 2).unwrap()
+    };
+    let (d, pairs) = drift(1e-8);
+    let want = 3f64.sqrt() / 1e-8;
+    println!(
+        "drift {d:?}, sigma {:.2e}; at e = 1 {:?}",
+        pairs.sigma[0].hi,
+        drift(1.0).0
+    );
+    assert!((d.most / want - 1.0).abs() <= 1e-6 && (d.along[0] / want - 1.0).abs() <= 1e-6);
+    assert!(drift(1.0).0.most < 10.0);
+    // what the number warns of: a solve that ends at a small residual, with the time off
+    let p = of(1e-8);
+    let mut opts = OrbitOpts {
+        steps: tight(),
+        ..OrbitOpts::default()
+    };
+    opts.newton.tol = 1e-12;
+    let (x, r) = ClosedOrbit::solve(&p, &orbit(1e-5), &opts).unwrap();
+    let miss = (x.time - PI.mul_f(2.0)).hi.abs();
+    let left = r.newton.last().unwrap().fnorm.last().copied().unwrap();
+    println!(
+        "residual {left:.1e}, the time off by {miss:.1e}, the drift allows {:.1e}",
+        left * d.most
+    );
+    assert!(left <= 1e-12 && miss > 1e-6 && miss <= 3.0 * left * d.most);
+    assert!(ClosedOrbit::new(&p, &orbit(0.0), tight())
+        .unwrap()
+        .time_drift(&orbit(0.0), 11)
+        .is_err());
 }
 
 #[test]
