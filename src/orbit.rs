@@ -71,7 +71,7 @@ use multidouble::dd::DD;
 use multidouble::dot::{dd_matmul, dd_matvec};
 use multidouble::linalg::{ld_for, DDLu};
 use multidouble::precision::Double;
-use multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, NewtonReport, Stop};
+use multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, NewtonReport, Scaling, Stop};
 use multisolver::prec::nan_max;
 use multisolver::Problem;
 use rayon::prelude::*;
@@ -383,15 +383,13 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
         &self.steps
     }
 
-    /// the time at the largest speed of any unknown at the starts of the pieces
-    fn motion(&self, at: &Orbit) -> f64 {
+    /// How far any unknown moves at the starts of the pieces: the time at its speed there, over its weight
+    fn motion(&self, at: &Orbit, weight: impl Fn(DD) -> f64) -> f64 {
         let speed = |(j, u): (usize, &Vec<DD>)| {
-            self.pieces
-                .flow(j)
-                .rhs(u)
-                .0
-                .iter()
-                .fold(0.0, |a, v| nan_max(a, v.hi.abs()))
+            let f = self.pieces.flow(j).rhs(u).0;
+            f.iter()
+                .zip(u)
+                .fold(0.0, |a, (f, &u)| nan_max(a, f.hi.abs() / weight(u)))
         };
         at.time.hi.abs() * at.starts.iter().enumerate().map(speed).fold(0.0, nan_max)
     }
@@ -557,12 +555,17 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
             if converged || near || stop != Stop::MaxIter {
                 let at = self.unpack(&[&z[0], &z[1]]);
                 report.step_error = self.step_error(&at);
+                // the correction is in the norm of the scaling, the residual in the unknowns as they are
+                let weight = |u: DD| match opts.newton.scaling {
+                    Scaling::None => 1.0,
+                    Scaling::Iterates { floor } => floor.max(u.hi.abs()),
+                };
                 let left = if report.correction.is_finite() {
                     report.correction
                 } else {
                     0.0
                 };
-                report.at_rest = self.motion(&at) <= 1e3 * left.max(left_over);
+                report.at_rest = self.motion(&at, weight) <= 1e3 * left || self.motion(&at, |_| 1.0) <= 1e3 * left_over;
             }
             if converged {
                 if report.step_error <= 2.0 || report.at_rest {
