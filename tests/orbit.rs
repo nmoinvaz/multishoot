@@ -38,6 +38,8 @@
 //! - `overflows`: a rate of 2^1023 on 101 unknowns is met within 1e-12, and a step whose error estimate has a square past
 //!   the range of f64 is refused.
 //! - `small_orbit`: `Circle` in a unit 2^100 times as long, with Newton's corrections scaled by the iterates: as `period`.
+//! - `reuse`: from starts 5% off on both sides, on `Circle` and `Ring`, M = 8: no matrix is formed once the iterate is near,
+//!   so at most 3 in all, and the time is within 1e-20.
 //! - `damping`: a rule of Newton's method without corrections to read is refused.
 //! - `bits`: the solution of `Ring`, M = 8, in 2 pieces has the digest recorded on aarch64, on every backend.
 //!
@@ -52,7 +54,7 @@
 //! comparisons (`control_nan`). Four steps miss the bound on the step
 //! error and loose tolerances the closed form of `refusals` (`control_steps`). The power iteration without its first scaling, and an
 //! overflowing error estimate read as it is, miss `overflows`; the motion unweighted against a scaled correction misses
-//! `small_orbit`.
+//! `small_orbit`. A matrix formed at every step misses `reuse`.
 mod common;
 
 use common::flows::{f, Circle, Ring};
@@ -741,6 +743,63 @@ fn refusals() {
     assert!(!ClosedOrbit::solve(&p, &start, &one).unwrap().1.converged);
 }
 
+/// the Newton matrices formed and the error of the time, from a start on each side, for both systems
+fn matrices(each: bool) -> Vec<(usize, f64)> {
+    fn of<P: Pieces>(p: &P, exact: impl Fn(usize) -> Vec<DD> + Copy, time: DD, each: bool) -> Vec<(usize, f64)> {
+        let side = |(off, stretch): (f64, f64)| {
+            let start = pushed(p, exact, time, off, stretch);
+            #[allow(unused_mut)]
+            let mut o = ClosedOrbit::new(p, &start, tight()).unwrap();
+            #[cfg(feature = "mutate")]
+            if each {
+                o.set_control(OrbitControl::MatrixEach);
+            }
+            assert!(cfg!(feature = "mutate") || !each);
+            let (x, r) = o
+                .run(
+                    &start,
+                    &OrbitOpts {
+                        steps: tight(),
+                        ..OrbitOpts::default()
+                    },
+                )
+                .unwrap();
+            assert!(r.converged);
+            println!(
+                "{} matrices for {} steps",
+                r.matrices,
+                r.newton.iter().map(|n| n.scale.len()).sum::<usize>()
+            );
+            (r.matrices, (x.time - time).hi.abs())
+        };
+        [(0.05, 0.95), (-0.05, 1.05)].map(side).to_vec()
+    }
+    let circle = Uniform {
+        flow: Circle,
+        count: 3,
+        closing: Closing::Negative,
+    };
+    let ring = Uniform {
+        flow: Ring::new(8),
+        count: 2,
+        closing: Closing::Negative,
+    };
+    let mut all = of(&circle, |j| on_circle(j, 3), PI, each);
+    all.extend(of(&ring, |j| on_ring(8, j, 2), ring_time(), each));
+    all
+}
+
+#[test]
+fn reuse() {
+    assert!(matrices(false).iter().all(|&(n, miss)| n <= 3 && miss <= 1e-20));
+}
+
+#[cfg(feature = "mutate")]
+#[test]
+fn control_reuse() {
+    assert!(matrices(true).iter().all(|&(n, _)| n > 3));
+}
+
 /// y' = a, whatever y is
 struct Drift(f64);
 
@@ -953,7 +1012,7 @@ fn bits() {
     assert!(r.converged);
     let d = digest(o.starts.into_iter().flatten().chain([o.time]));
     println!("digest {d:#018x}");
-    assert_eq!(d, 0x4b47c7b6264e562a);
+    assert_eq!(d, 0x589285dba463c576);
 }
 
 #[cfg(feature = "mutate")]

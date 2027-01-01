@@ -71,10 +71,14 @@ use multidouble::dd::DD;
 use multidouble::dot::{dd_matmul, dd_matvec};
 use multidouble::linalg::{ld_for, DDLu};
 use multidouble::precision::Double;
-use multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, NewtonReport, Scaling, Stop};
+use multisolver::newton::{
+    newton_with_source, Damping, Factored, Hooks, NewtonOpts, NewtonReport, Scaling, Source, StepEvent, Stop,
+};
 use multisolver::prec::nan_max;
 use multisolver::Problem;
 use rayon::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// An orbit cut into pieces, each with its flow
 pub trait Pieces: Sync {
@@ -171,6 +175,9 @@ pub struct OrbitReport {
     pub at_rest: bool,
     /// Newton's method on each choice of the time steps
     pub newton: Vec<NewtonReport>,
+    /// The Newton matrices formed, which are nearly all of a solve's cost: one for each step far from the orbit, and
+    /// near it a new one only after a step that cut max |F| by less than 10
+    pub matrices: usize,
     /// the time steps of all pieces, in the last choice
     pub steps: usize,
     /// The largest error estimate of a time step at the solution, over what the tolerances allow: the steps were
@@ -272,6 +279,36 @@ impl Factored<Double> for Condensed {
     }
 }
 
+/// The Newton matrix of a run, kept until a step gains too little with it
+struct Kept<'s, G> {
+    form: G,
+    matrix: Option<Rc<Condensed>>,
+    /// set when the last step cut max |F| by less than [`KEEP_CUT`]
+    slow: &'s Cell<bool>,
+    formed: usize,
+}
+
+/// a step that cuts max |F| by less has a new matrix formed for the next one
+const KEEP_CUT: f64 = 10.0;
+
+impl<G: Fn(&[&[f64]]) -> Result<Condensed, String>> Source<Double, Rc<Condensed>> for Kept<'_, G> {
+    fn get(&mut self, z: &[&[f64]]) -> Result<(Rc<Condensed>, bool), String> {
+        if self.slow.take() {
+            self.matrix = None;
+        }
+        if let Some(m) = &self.matrix {
+            return Ok((m.clone(), false));
+        }
+        let m = Rc::new((self.form)(z)?);
+        self.formed += 1;
+        self.matrix = Some(m.clone());
+        Ok((m, true))
+    }
+    fn stale(&mut self) {
+        self.matrix = None;
+    }
+}
+
 impl<'a, P: Pieces> ClosedOrbit<'a, P> {
     /// The equations about a start, with the time steps and the phase condition chosen there
     pub fn new(pieces: &'a P, start: &Orbit, opts: StepOpts) -> Result<Self, String> {
@@ -321,6 +358,13 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
     fn ignores_scaling(&self) -> bool {
         #[cfg(feature = "mutate")]
         return self.control == OrbitControl::RestUnweighted;
+        #[cfg(not(feature = "mutate"))]
+        false
+    }
+
+    fn forms_each(&self) -> bool {
+        #[cfg(feature = "mutate")]
+        return self.control == OrbitControl::MatrixEach;
         #[cfg(not(feature = "mutate"))]
         false
     }
@@ -515,7 +559,7 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
     }
 
     /// Newton's method from a start, with the time steps and the phase condition chosen anew before each step until the
-    /// iterate is near ([`OrbitOpts::hold`]).
+    /// iterate is near ([`OrbitOpts::hold`]). From there the steps reuse one matrix while each cuts max |F| 10 times.
     /// Returns the last iterate and the report, whether or not it converged; an error where no steps reach the end of a
     /// piece or the matrix is singular.
     pub fn solve(pieces: &'a P, start: &Orbit, opts: &OrbitOpts) -> Result<(Orbit, OrbitReport), String> {
@@ -537,11 +581,14 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
             converged: false,
             at_rest: false,
             newton: Vec::new(),
+            matrices: 0,
             steps: 0,
             step_error: f64::INFINITY,
             correction: f64::INFINITY,
         };
         let mut near = false;
+        let mut matrix = None;
+        let slow = Cell::new(false);
         for _ in 0..opts.rounds {
             let at = self.unpack(&[&z[0], &z[1]]);
             if !near && !self.keeps_phase() {
@@ -552,7 +599,24 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
                 max_iter: if near { opts.newton.max_iter } else { 1 },
                 ..opts.newton
             };
-            let r = newton_with::<Double, _, _>(self, &mut z, &newton, |z| self.factors(z))?;
+            // far from the orbit every step has its own matrix; the one of the step that arrives serves the last steps
+            let mut source = Kept {
+                form: |z: &[&[f64]]| self.factors(z),
+                matrix: matrix.take().filter(|_| near && !self.forms_each()),
+                slow: &slow,
+                formed: 0,
+            };
+            let mut look = |e: &StepEvent<Double>| {
+                slow.set(self.forms_each() || e.fnorm < KEEP_CUT * e.fnorm_new);
+                true
+            };
+            let hooks = Hooks {
+                observe: Some(&mut look),
+                ..Hooks::default()
+            };
+            let r = newton_with_source::<Double, _, _>(self, &mut z, &newton, &mut source, hooks)?;
+            report.matrices += source.formed;
+            matrix = source.matrix;
             let small = |v: Option<&f64>| v.is_some_and(|&v| v <= opts.hold);
             let (converged, stop) = (r.converged, r.stop);
             let left_over = r.fnorm.last().copied().unwrap_or(0.0);
