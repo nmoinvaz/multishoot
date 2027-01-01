@@ -417,13 +417,6 @@ Add the crate from [crates.io](https://crates.io/crates/multishoot):
 cargo add multishoot
 ```
 
-or as a dependency in `Cargo.toml`:
-
-```toml
-[dependencies]
-multishoot = "16.0"
-```
-
 It needs Rust 1.89 or later. It re-exports multidouble and multisolver, so it needs no other dependency. The feature
 `portable` selects multidouble's plain-array backend on every target, and `mutate` adds the tests' deliberate errors.
 
