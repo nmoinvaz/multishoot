@@ -44,7 +44,7 @@
 //! * [`flow`]: explicit steps of an autonomous system y' = f(y) that the caller evaluates and linearizes, such as a
 //!   partial differential equation on a grid, with the exact derivative of the steps in the start and in the time;
 //! * [`orbit`]: closed orbits of such a system, by multiple shooting around the orbit with the period unknown: the
-//!   solution returns to itself or to a mirror image of itself;
+//!   solution returns to itself or to a mirror image of itself; and the growth rates of its disturbances;
 //! * [`implicit`]: Taylor steps of an implicit second-order ODE, a polynomial in y'', with its root branch carried by
 //!   continuity and the places where dN/dy'' vanishes reported;
 //! * [`interp`]: trigonometric interpolation in any precision, between uniform grids or at any points, and grids

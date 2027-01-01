@@ -3,7 +3,8 @@
 use multishoot::flow::Flow;
 use multishoot::lane::DV;
 use multishoot::multidouble::native::DDotAcc;
-use multishoot::periodic::sin_cos_pi;
+use multishoot::periodic::{sin_cos_pi, PI};
+use multishoot::plane::{Complex, Real};
 use multishoot::DD;
 
 /// an f64 exactly
@@ -47,34 +48,96 @@ impl Flow for Circle {
     }
 }
 
-/// A_t = A + nu (1 + ib) A_xx - (1 + ic) |A|^2 A on m points of a ring, nu = 0.2, b = 1, c = 2, with the spectral
-/// derivative: the wave of [`Ring::wave`] returns as its negative after pi / 1.8
+/// A_t = A + nu (1 + ib) A_xx - (1 + ic) |A|^2 A on m points of a ring with the spectral derivative: the wave of
+/// [`Ring::wave`] returns as its negative after pi / |Omega|, Omega = c (1 - nu) + b nu
 pub struct Ring {
     pub m: usize,
+    pub nu: DD,
+    pub b: f64,
+    pub c: f64,
     d2: Vec<DD>,
 }
 
-const B: f64 = 1.0;
-const C: f64 = 2.0;
-
 impl Ring {
+    /// nu = 0.2, b = 1, c = 2, where the wave is stable and Omega = 1.8
     pub fn new(m: usize) -> Self {
+        Self::with(m, q(1.0, 5.0), 1.0, 2.0)
+    }
+    pub fn with(m: usize, nu: DD, b: f64, c: f64) -> Self {
         let entry = |d: usize| {
             let h = (m / 2) as i64;
             let s = (1 - h..=h).fold(DD::ZERO, |s, k| {
                 s - sin_cos_pi((2 * k * d as i64) % (2 * m as i64), m as i64).1 * f((k * k) as f64)
             });
-            s * q(1.0, 5.0) / f(m as f64)
+            s * nu / f(m as f64)
         };
         let e: Vec<DD> = (0..m).map(entry).collect();
         Ring {
             m,
+            nu,
+            b,
+            c,
             d2: (0..m * m).map(|p| e[(p / m).abs_diff(p % m)]).collect(),
         }
     }
-    /// the wave at t = 0, times a
+    /// the wave's angular speed, c (1 - nu) + b nu
+    pub fn omega(&self) -> DD {
+        f(self.c) * (DD::ONE - self.nu) + f(self.b) * self.nu
+    }
+    pub fn half_period(&self) -> DD {
+        let o = self.omega();
+        PI / if o.hi < 0.0 { -o } else { o }
+    }
+    /// the wave after j of `count` parts of the half period
+    pub fn wave_at(&self, j: usize, count: usize) -> Vec<DD> {
+        let u = Self::wave_of(self.m, self.nu, 1.0);
+        let (s, c) = sin_cos_pi(j as i64, count as i64);
+        let s = if self.omega().hi < 0.0 { s } else { -s };
+        let (a, b) = u.split_at(self.m);
+        let re = a.iter().zip(b).map(|(&a, &b)| a * c - b * s);
+        re.chain(a.iter().zip(b).map(|(&a, &b)| a * s + b * c)).collect()
+    }
+    /// The 2 m multipliers of the wave over half its period, closed by the sign, the largest first. A disturbance
+    /// a_k e^(ikx) in the wave's frame is tied to the one at -k alone, by the matrix
+    ///
+    /// ```text
+    /// [ L(1 + k)      -(1 + ic) R^2    ]    L(w) = 1 - nu (1 + ib) w^2 + i Omega - 2 (1 + ic) R^2
+    /// [ -(1 - ic) R^2  conj(L(1 - k))  ]
+    /// ```
+    ///
+    /// with the wave numbers taken within those of the grid: they are e^(sigma T) of its eigenvalues sigma.
+    pub fn multipliers(&self) -> Vec<Complex<DD>> {
+        let (r2, time, h) = (DD::ONE - self.nu, self.half_period(), (self.m / 2) as i64);
+        let l = |w: i64| {
+            let w = (w + h - 1).rem_euclid(self.m as i64) - (h - 1);
+            let d = self.nu * f((w * w) as f64);
+            Complex::new(
+                DD::ONE - d - f(2.0) * r2,
+                self.omega() - f(self.b) * d - f(2.0 * self.c) * r2,
+            )
+        };
+        let half = Complex::new(f(0.5), DD::ZERO);
+        let off = Complex::new(r2 * r2 * f(1.0 + self.c * self.c), DD::ZERO);
+        let mut all: Vec<Complex<DD>> = (0..self.m as i64)
+            .flat_map(|k| {
+                let (a, d) = (l(1 + k), l(1 - k).conj());
+                let (mean, diff) = ((a + d) * half, (a - d) * half);
+                let root = (diff * diff + off).sqrt();
+                [mean + root, mean - root].map(|s| {
+                    let (size, (sin, cos)) = ((s.re * time).exp(), (s.im * time).sin_cos());
+                    Complex::new(size * cos, size * sin)
+                })
+            })
+            .collect();
+        all.sort_by(|a, b| b.abs2().re.hi.total_cmp(&a.abs2().re.hi));
+        all
+    }
+    /// the wave at t = 0 for nu = 0.2, times a
     pub fn wave(m: usize, a: f64) -> Vec<DD> {
-        let r = q(4.0, 5.0).sqrt() * f(a);
+        Self::wave_of(m, q(1.0, 5.0), a)
+    }
+    pub fn wave_of(m: usize, nu: DD, a: f64) -> Vec<DD> {
+        let r = (DD::ONE - nu).sqrt() * f(a);
         let (s, c): (Vec<DD>, Vec<DD>) = (0..m as i64).map(|j| sin_cos_pi(2 * j, m as i64)).unzip();
         c.into_iter().chain(s).map(|v| v * r).collect()
     }
@@ -99,8 +162,8 @@ impl Flow for Ring {
         for i in 0..m {
             let (la, lb) = (dd(a, i), dd(b, i));
             let n = a[i] * a[i] + b[i] * b[i];
-            out[i] = a[i] + la - lb.mul_f(B) - n * (a[i] - b[i].mul_f(C));
-            out[m + i] = b[i] + lb + la.mul_f(B) - n * (b[i] + a[i].mul_f(C));
+            out[i] = a[i] + la - lb.mul_f(self.b) - n * (a[i] - b[i].mul_f(self.c));
+            out[m + i] = b[i] + lb + la.mul_f(self.b) - n * (b[i] + a[i].mul_f(self.c));
         }
         (out, u.to_vec())
     }
@@ -119,8 +182,9 @@ impl Flow for Ring {
                 let (da, db) = (z[i * w + v], z[(m + i) * w + v]);
                 let (la, lb) = (dd(0, i), dd(m, i));
                 let (n, dn) = (a * a + b * b, (a * da + b * db).mul_pwr2(2.0));
-                out[i * w + v] = da + la - lb.mul_f(B) - dn * (a - b.mul_f(C)) - n * (da - db.mul_f(C));
-                out[(m + i) * w + v] = db + lb + la.mul_f(B) - dn * (b + a.mul_f(C)) - n * (db + da.mul_f(C));
+                out[i * w + v] = da + la - lb.mul_f(self.b) - dn * (a - b.mul_f(self.c)) - n * (da - db.mul_f(self.c));
+                out[(m + i) * w + v] =
+                    db + lb + la.mul_f(self.b) - dn * (b + a.mul_f(self.c)) - n * (db + da.mul_f(self.c));
             }
         }
     }
