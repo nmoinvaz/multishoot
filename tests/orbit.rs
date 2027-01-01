@@ -49,7 +49,8 @@
 //!   after each of S pieces moves a by sum_j r_j / (e T) and the time by sum_j r_j / e to leading order, so at most by
 //!   sqrt(S) / e for a residual of norm 1. At e = 1e-8 in 3 pieces `most` is that within 1e-6, all of it along the
 //!   weakest direction within 1e-6, and a solve to a residual below 1e-12 keeps an a of 1e-5 and misses the period by as
-//!   much. At e = 1, `most` is below 10.
+//!   much. At e = 1, `most` is below 10, too small to bound that miss. The matrix taken for its transpose, and the
+//!   drift of another unknown, are not the planted one.
 //! - `damping`: a rule of Newton's method without corrections to read is refused.
 //! - `bits`: the solution of `Ring`, M = 8, in 2 pieces has the digest recorded on aarch64, on every backend.
 //!
@@ -74,8 +75,8 @@ use multishoot::lane::DV;
 use multishoot::multidouble::linalg::DDLu;
 use multishoot::multisolver::newton::{newton_with, Damping, Factored, NewtonOpts, Scaling};
 use multishoot::multisolver::prec::nan_max;
-use multishoot::multisolver::subspace::Inverse;
-use multishoot::orbit::{ClosedOrbit, Closing, Orbit, OrbitOpts, OrbitReport, Pieces, Uniform};
+use multishoot::multisolver::subspace::{weak_pairs, Drift as TimeDrift, Inverse};
+use multishoot::orbit::{ClosedOrbit, Closing, Condensed, Orbit, OrbitOpts, OrbitReport, Pieces, Uniform};
 use multishoot::periodic::{sin_cos_pi, PI};
 use multishoot::{Double, Problem, DD};
 
@@ -1018,6 +1019,21 @@ impl Flow for Loose {
     }
 }
 
+/// a matrix whose solves with its transpose are those with itself
+struct Untransposed(Condensed);
+
+impl Inverse<Double> for Untransposed {
+    fn order(&self) -> usize {
+        self.0.order()
+    }
+    fn solve(&self, b: &[DD]) -> Vec<DD> {
+        self.0.solve(b)
+    }
+    fn solve_t(&self, b: &[DD]) -> Vec<DD> {
+        self.0.solve(b)
+    }
+}
+
 #[test]
 fn time_drift() {
     let of = |e: f64| Uniform {
@@ -1045,7 +1061,17 @@ fn time_drift() {
         pairs.sigma[0].hi,
         drift(1.0).0
     );
-    assert!((d.most / want - 1.0).abs() <= 1e-6 && (d.along[0] / want - 1.0).abs() <= 1e-6);
+    let planted = |d: &TimeDrift| (d.most / want - 1.0).abs() <= 1e-6 && (d.along[0] / want - 1.0).abs() <= 1e-6;
+    assert!(planted(&d));
+    // the same from the matrix taken for its transpose, and for the unknown before the time
+    let p = of(1e-8);
+    let z = ClosedOrbit::<Uniform<Loose>>::pack(&orbit(0.0));
+    let o = ClosedOrbit::new(&p, &orbit(0.0), tight()).unwrap();
+    let m = o.factors(&[&z[0], &z[1]]).unwrap();
+    let unit = |k: usize| (0..10).map(|i| f(if i == k { 1.0 } else { 0.0 })).collect::<Vec<_>>();
+    assert!(planted(&pairs.drift(&m, &unit(9))) && !planted(&pairs.drift(&m, &unit(8))));
+    let turned = Untransposed(m);
+    assert!(!planted(&weak_pairs(&turned, 2, 8, 1).drift(&turned, &unit(9))));
     assert!(drift(1.0).0.most < 10.0);
     // what the number warns of: a solve that ends at a small residual, with the time off
     let p = of(1e-8);
@@ -1061,7 +1087,8 @@ fn time_drift() {
         "residual {left:.1e}, the time off by {miss:.1e}, the drift allows {:.1e}",
         left * d.most
     );
-    assert!(left <= 1e-12 && miss > 1e-6 && miss <= 3.0 * left * d.most);
+    let bounds = |d: &TimeDrift| miss <= 3.0 * left * d.most;
+    assert!(left <= 1e-12 && miss > 1e-6 && bounds(&d) && !bounds(&drift(1.0).0));
     assert!(ClosedOrbit::new(&p, &orbit(0.0), tight())
         .unwrap()
         .time_drift(&orbit(0.0), 11)
