@@ -1134,6 +1134,40 @@ def orbit():
           [(n, sci(a), sci(b)) for n, a, b in zip(t["steps"], t["full"], t["rounded"])])
 
 
+def multipliers():
+    t = load("multipliers")
+    svg = Svg(W)
+    grow, decay, planted = SERIES[1], SERIES[0], NEUTRAL
+    y = caption(svg, 16, 22, "The multipliers found lie on the formula's; outside the unit circle a disturbance grows",
+                "the unstable wave on 16 points of tests/common/flows.rs, over half its period: the 20 largest of its 32 "
+                "multipliers")
+    side, x0, top = 270, 70, 2.8
+    xm, ym = axes(svg, x0, y, side, side, (-top, top), (-top, top), "real part", "imaginary part")
+    svg.add(f'<circle cx="{xm(0):.1f}" cy="{ym(0):.1f}" r="{xm(1) - xm(0):.1f}" fill="none" stroke="{INK_SOFT}" '
+            f'stroke-width="1.2" stroke-dasharray="4 4"><title>modulus 1</title></circle>')
+    legend(svg, x0 + side, y - 10, [("formula", planted), ("grows", grow), ("does not grow", decay)])
+    for a, b in t["formula"]:
+        svg.add(f'<circle cx="{xm(a):.1f}" cy="{ym(b):.1f}" r="6.5" fill="none" stroke="{planted}" stroke-width="1.6"/>')
+    color = lambda rate: grow if rate > 1e-9 else decay
+    for (a, b), rate in zip(t["found"], t["rates"]):
+        svg.add(dot(xm(a), ym(b), color(rate), 3.4, f"{a:.4f} {b:+.4f}i, rate {rate:+.4f}"))
+    lx = x0 + side + 96
+    lw = W - lx - 30
+    lo = math.floor(min(t["rates"]))
+    xm, ym = axes(svg, lx, y, lw, side, (0, len(t["rates"]) + 1), (lo, 1), "multiplier, largest first", "growth rate")
+    svg.line(lx, ym(0), lx + lw, ym(0), INK_SOFT)
+    want = sorted((math.log(math.hypot(a, b)) / t["time"] for a, b in t["formula"]), reverse=True)
+    for k, rate in enumerate(want[:len(t["rates"])]):
+        svg.add(f'<circle cx="{xm(k + 1):.1f}" cy="{ym(rate):.1f}" r="6.5" fill="none" stroke="{planted}" stroke-width="1.6"/>')
+    for k, rate in enumerate(t["rates"]):
+        svg.add(dot(xm(k + 1), ym(rate), color(rate), 3.4, f"rate {rate:+.6f}"))
+    h = footnote(svg, [source(t), f"found within {sci(t['worst'])} of their size; the time shift's 1 within {sci(t['neutral'])}"],
+                 "", [], y + side + 40, REPO)
+    write("multipliers", svg.finish(h))
+    table("multipliers", ["rank", "found", "rate"],
+          [(k + 1, f"{a:.6f} {b:+.6f}i", f"{r:+.6f}") for k, ((a, b), r) in enumerate(zip(t["found"], t["rates"]))])
+
+
 FIGURES = {
     "lanes": lanes,
     "solvers": solvers,
@@ -1149,6 +1183,7 @@ FIGURES = {
     "periodic": periodic,
     "fast": fast,
     "orbit": orbit,
+    "multipliers": multipliers,
 }
 
 if __name__ == "__main__":
