@@ -17,6 +17,11 @@
 //! fixed. At lambda = 0 it is the Jacobian's leading block. det M(lambda) vanishes exactly where a mode
 //! exp(lambda t) g solves the linearized problem, so the winding number of det M along a closed contour counts the
 //! modes inside it (the argument principle).
+mod interpolant;
+mod staircase;
+
+pub use interpolant::ModeInterpolant;
+
 use crate::equations::{Equations, State};
 use crate::jacobian::Seed;
 use crate::lane::{BaseLane, Dc, Du, Lane, Ou, Qu, DV, OV, QV};
@@ -30,7 +35,9 @@ use multidouble::od::OD;
 use multidouble::precision::{Double, Precision};
 use multidouble::qd::QD;
 use multidouble::simd::Native;
+use multisolver::prec::nan_max;
 use rayon::prelude::*;
+use staircase::{eliminate, Reach};
 use std::any::{Any, TypeId};
 
 /// The growth rate lambda = re + i im of a mode-matrix evaluation, zero for the residual, the Jacobian and the jets
@@ -173,9 +180,15 @@ impl ModeMatrix {
         )
     }
 
-    /// (ln|det M|, arg det M in (-pi, pi]) by multidouble's complex double-double LU (`clu_logdet`); the sums of
-    /// ln|u_kk| and arg u_kk are formed in f64
+    /// (ln|det M|, arg det M in (-pi, pi]) by Gauss elimination with partial pivoting in complex double-double, the sums
+    /// of ln|u_kk| and arg u_kk formed in f64. A matrix whose entries fill a staircase about the diagonal, as those of
+    /// a shooting layout of several nodes do, is eliminated inside it, and any other by multidouble's `clu_logdet`.
     pub fn logdet(self, par: bool) -> Result<(f64, f64), String> {
+        self.check()?;
+        let reach = Reach::of(&self);
+        if reach.share() < 0.25 {
+            return eliminate(self, &reach, &mut [], par, false);
+        }
         let [rh, rl]: [Vec<f64>; 2] = self.re.try_into().map_err(|_| "ModeMatrix: 2 real parts".to_string())?;
         let [ih, il]: [Vec<f64>; 2] = self
             .im
@@ -183,6 +196,86 @@ impl ModeMatrix {
             .map_err(|_| "ModeMatrix: 2 imaginary parts".to_string())?;
         let (la, arg, _, _) = clu_logdet(self.n, self.ld, rh, rl, ih, il, par)?;
         Ok((la, arg))
+    }
+
+    /// M^-1 v for the complex columns v, each of n entries (real part, imaginary part), by the elimination of
+    /// [`ModeMatrix::logdet`]: at a rate near a zero of the determinant, a step of inverse iteration to its mode
+    pub fn solve(self, v: &[Vec<(DD, DD)>], par: bool) -> Result<Vec<Vec<(DD, DD)>>, String> {
+        self.check()?;
+        let (n, ld) = (self.n, self.ld);
+        if v.iter().any(|v| v.len() != n) {
+            return Err(format!("ModeMatrix::solve: a column without {n} entries"));
+        }
+        let part = |v: &[(DD, DD)], f: fn(&(DD, DD)) -> f64| {
+            let mut p: Vec<f64> = v.iter().map(f).collect();
+            p.resize(ld, 0.0);
+            p
+        };
+        let split = |v: &Vec<(DD, DD)>| {
+            [
+                part(v, |x| x.0.hi),
+                part(v, |x| x.0.lo),
+                part(v, |x| x.1.hi),
+                part(v, |x| x.1.lo),
+            ]
+        };
+        let mut x: Vec<[Vec<f64>; 4]> = v.iter().map(split).collect();
+        let reach = Reach::of(&self);
+        eliminate(self, &reach, &mut x, par, false)?;
+        let join = |x: [Vec<f64>; 4]| {
+            (0..n)
+                .map(|i| {
+                    (
+                        DD {
+                            hi: x[0][i],
+                            lo: x[1][i],
+                        },
+                        DD {
+                            hi: x[2][i],
+                            lo: x[3][i],
+                        },
+                    )
+                })
+                .collect()
+        };
+        Ok(x.into_iter().map(join).collect())
+    }
+
+    /// M v, and the largest row sum of |M_ij| |v_j|, against which a small product counts as zero
+    pub fn times(&self, v: &[(DD, DD)]) -> (Vec<(DD, DD)>, f64) {
+        assert_eq!(v.len(), self.n, "ModeMatrix::times: the length of v");
+        let size = |x: (DD, DD)| (x.0.hi * x.0.hi + x.1.hi * x.1.hi).sqrt();
+        let (mut out, mut sums) = (vec![(DD::ZERO, DD::ZERO); self.n], vec![0.0; self.n]);
+        for (j, &x) in v.iter().enumerate() {
+            for (i, (out, sum)) in out.iter_mut().zip(&mut sums).enumerate() {
+                let a = self.at(i, j);
+                if a.0.hi != 0.0 || a.1.hi != 0.0 {
+                    *out = (out.0 + a.0 * x.0 - a.1 * x.1, out.1 + a.0 * x.1 + a.1 * x.0);
+                    *sum += size(a) * size(x);
+                }
+            }
+        }
+        (out, sums.into_iter().fold(0.0, nan_max))
+    }
+
+    /// [`ModeMatrix::logdet`] inside the staircase, with the parallel updates leaving out a column: the control of their
+    /// check
+    #[cfg(feature = "mutate")]
+    pub fn logdet_skipping(self, par: bool) -> Result<(f64, f64), String> {
+        self.check()?;
+        let reach = Reach::of(&self);
+        eliminate(self, &reach, &mut [], par, true)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let long = |p: &[Vec<f64>]| p.len() == 2 && p.iter().all(|v| v.len() >= self.ld * self.n);
+        if self.ld < self.n || !self.ld.is_multiple_of(8) || !long(&self.re) || !long(&self.im) {
+            return Err(format!(
+                "ModeMatrix: {} columns of {} rows in two parts each are needed",
+                self.n, self.ld
+            ));
+        }
+        Ok(())
     }
 }
 

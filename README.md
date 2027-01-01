@@ -265,12 +265,13 @@ one coefficient; with their defaults a session gives `residual_jet`'s bits at it
 | Item | What it does |
 |---|---|
 | `Rate` | the complex growth rate λ of a mode-matrix evaluation, zero otherwise; `Rate::shift` marks a t-derivative |
-| `ModeMatrix` | M(λ), the linearization for perturbations growing as exp(λt), in complex double-double; `logdet` gives ln\|det M\| and arg det M |
+| `ModeMatrix` | M(λ), the linearization for perturbations growing as exp(λt), in complex double-double; `logdet` gives ln\|det M\| and arg det M, `solve` M⁻¹v, both eliminated inside the staircase that a shooting layout's entries fill, and `times` M v |
 | `Shooting::mode_matrix`, `mode_logdet` | M(λ) at a background z from complex tangents (`Dc`), the globals and extra rows held fixed, and its log-determinant |
 | `Shooting::mode_matrix_real::<P>` | M(λ) at a real λ in any precision, from P's real tangents (`Du`, `Qu`, `Ou`), as column-major part arrays; at `Double` it is `mode_matrix`'s real part, bit for bit |
 | `Shooting::mode_jvp::<P>` | M(λ) v at a real λ in any precision, one dual pass per block, without the matrix (the products of an inverse iteration on M(λ)) |
 | `Shooting::mode_staircase` | M(λ) at a real λ in the staircase storage of `jacobian_staircase`, its entries rounded to f64 and the globals held (the factors of an inverse iteration on M(λ), without the dense matrix) |
 | `Shooting::mode_logdets` | `mode_logdet` at many rates on rayon tasks, each value that rate's bits |
+| `Shooting::mode_interpolant`, `ModeInterpolant` | M(λ) on a span of rates as a polynomial in λ, from its values at a few real ones, for a search that needs many determinants; its error is the caller's to check at the farthest rates |
 | `Shooting::mode_winding`, `mode_zero` | the winding number of det M(λ) along a polygon (the modes inside, less any poles), and one mode's rate by Muller's method |
 
 At λ = 0, M is the Jacobian's leading block. det M(λ) vanishes at each mode exp(λt) g of the linearized problem, so
