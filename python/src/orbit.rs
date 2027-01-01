@@ -48,6 +48,30 @@ struct Multipliers {
     neutral: Option<f64>,
 }
 
+/// How far an orbit's time moves for a residual of 2-norm 1
+#[pyclass(frozen, get_all, module = "multishoot")]
+struct Drift {
+    /// for a residual along each of the weakest directions, weakest first
+    along: Vec<f64>,
+    /// for the worst residual at right angles to these
+    rest: f64,
+    /// for the worst residual of all
+    most: f64,
+    /// the singular values of these directions
+    sigma: Vec<f64>,
+}
+
+impl Closed {
+    /// the pieces for a run of its own
+    fn pieces(&self, py: Python<'_>) -> Uniform<Functions> {
+        Uniform {
+            flow: self.pieces.flow.again(py),
+            count: self.pieces.count,
+            closing: self.pieces.closing,
+        }
+    }
+}
+
 fn pair(x: DD) -> (f64, f64) {
     (x.hi, x.lo)
 }
@@ -103,11 +127,7 @@ impl Closed {
     #[pyo3(signature = (count, *, extra=8, turns=60, tol=1e-20))]
     fn multipliers(&self, py: Python<'_>, count: usize, extra: usize, turns: usize, tol: f64) -> PyResult<Multipliers> {
         let opts = MultiplierOpts { extra, turns, tol };
-        let pieces = Uniform {
-            flow: self.pieces.flow.again(py),
-            count: self.pieces.count,
-            closing: self.pieces.closing,
-        };
+        let pieces = self.pieces(py);
         let m = py.detach(|| {
             let mut o = ClosedOrbit::new(&pieces, &self.at, self.opts)?;
             o.hold_steps(self.steps.clone());
@@ -127,6 +147,26 @@ impl Closed {
             converged: m.converged,
             turns: m.turns,
             neutral: m.neutral,
+        })
+    }
+
+    /// How far the time moves for a residual of 2-norm 1, to first order: for a residual along each of the `count`
+    /// weakest directions of the equations, and for the worst one. The residual left times `most` bounds the time's
+    /// error, often by far: it is for the worst residual, not for the actual one.
+    #[pyo3(signature = (count=3))]
+    fn time_drift(&self, py: Python<'_>, count: usize) -> PyResult<Drift> {
+        let pieces = self.pieces(py);
+        let d = py.detach(|| {
+            let mut o = ClosedOrbit::new(&pieces, &self.at, self.opts)?;
+            o.hold_steps(self.steps.clone());
+            o.time_drift(&self.at, count)
+        });
+        let (d, pairs) = pieces.flow.finish(d)?;
+        Ok(Drift {
+            along: d.along,
+            rest: d.rest,
+            most: d.most,
+            sigma: pairs.sigma.iter().map(|s| s.hi).collect(),
         })
     }
 
@@ -217,6 +257,7 @@ fn closed_orbit(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Closed>()?;
+    m.add_class::<Drift>()?;
     m.add_class::<Multiplier>()?;
     m.add_class::<Multipliers>()?;
     m.add_function(wrap_pyfunction!(closed_orbit, m)?)

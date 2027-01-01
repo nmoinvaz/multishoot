@@ -150,6 +150,29 @@ def test_multipliers_are_the_growth_around_the_orbit():
     assert not short.converged and not short.values[0].settled and short.neutral is None
 
 
+def test_time_drift_is_the_planted_one():
+    """The circle at the angular speed 1 + a with a' = -e a. A residual of norm 1 moves the time by at most
+    sqrt(2) / e with two pieces, to 1e-5 at e = 1e-7. Control: at e = 1 it is below 10."""
+
+    def drift(e):
+        def rhs(y):
+            (x, v, a), s = y[0], 1 - y[0, 0] ** 2 - y[0, 1] ** 2
+            return np.array([x * s - v * (1 + a), v * s + x * (1 + a), -e * a])
+
+        def jacobian(y):
+            (x, v, a), s = y[0], 1 - y[0, 0] ** 2 - y[0, 1] ** 2
+            return np.array(
+                [[s - 2 * x * x, -2 * x * v - 1 - a, -v], [1 + a - 2 * x * v, s - 2 * v * v, x], [0, 0, -e]]
+            )
+
+        return msh.closed_orbit(rhs, jacobian, [[1.0, 0, 0], [-1.0, 0, 0]], 2 * math.pi).time_drift(2)
+
+    d = drift(1e-7)
+    assert math.isclose(d.most, math.sqrt(2) / 1e-7, rel_tol=1e-5)
+    assert math.isclose(d.along[0], d.most, rel_tol=1e-6) and d.sigma[0] < d.sigma[1] and d.rest < 10
+    assert drift(1.0).most < 10
+
+
 def test_exceptions_come_back_from_the_threads():
     """the caller's own exception, from the first call or from the middle of a solve on several pieces"""
     for after in (0, 40, 200):

@@ -23,7 +23,7 @@
 //! singular matrix, and a damped matrix would hide it: the solve would report small corrections with the time left at
 //! its start's value. A time found this way is a result only when starts on both sides of it return to it, and the
 //! same on another grid: an error in the caller's equations or joins moves the time and leaves the residual at
-//! roundoff.
+//! roundoff. [`ClosedOrbit::time_drift`] says how far a small residual leaves the time free.
 //!
 //! The circle r = 1 of r' = r (1 - r^2), theta' = 1, which returns as its negative after pi:
 //!
@@ -73,12 +73,13 @@ use crate::flow::{Flow, StepOpts, Stepper, Steps};
 use multidouble::dd::DD;
 use multidouble::dot::{dd_matmul, dd_matvec};
 use multidouble::linalg::{ld_for, DDLu};
-use multidouble::precision::Double;
+use multidouble::precision::{Double, TransposeSolve};
 use multisolver::newton::{
     newton_with_source, Damping, Factored, Hooks, NewtonOpts, NewtonReport, Scaling, Source, StepEvent, Stop,
 };
 use multisolver::prec::nan_max;
-use multisolver::Problem;
+use multisolver::subspace::{weak_pairs, Drift, Inverse, WeakPairs};
+use multisolver::{Native, Problem};
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -243,6 +244,14 @@ impl Block {
             false,
         ))
     }
+
+    /// the transposed matrix times v
+    fn transposed_times(&self, v: &[DD]) -> Vec<DD> {
+        let (n, m) = (self.rows, self.cols);
+        let turn = |a: &[f64]| (0..m * n).map(|k| a[(k % n) * m + k / n]).collect::<Vec<_>>();
+        let (a, v) = ((turn(&self.a.0), turn(&self.a.1)), parts(v));
+        whole(dd_matvec(m, n, (&a.0, &a.1), (&v.0, &v.1), false))
+    }
 }
 
 /// The Newton matrix of a [`ClosedOrbit`] with the pieces eliminated: one system in u_0 and the time, factored
@@ -283,6 +292,44 @@ impl Factored<Double> for Condensed {
         let mut dz: Vec<DD> = all.into_iter().flatten().collect();
         dz.push(time);
         dz
+    }
+}
+
+impl Inverse<Double> for Condensed {
+    fn order(&self) -> usize {
+        self.blocks.iter().map(|b| b.rows).sum::<usize>() + 1
+    }
+    fn solve(&self, b: &[DD]) -> Vec<DD> {
+        self.solve_neg(b).into_iter().map(|x| -x).collect()
+    }
+    fn solve_t(&self, b: &[DD]) -> Vec<DD> {
+        let last = self.blocks.len() - 1;
+        let mut at = 0;
+        let cols: Vec<&[DD]> = self
+            .blocks
+            .iter()
+            .map(|k| (at, at += k.cols).0)
+            .map(|i| &b[i..])
+            .collect();
+        // the column of du_j gives y_(j-1) = A_j^T y_j - b_j, from the y of the last piece
+        let back = |y: Vec<DD>| {
+            let mut all = vec![y];
+            for j in (1..=last).rev() {
+                let v = self.blocks[j].transposed_times(&all[last - j]);
+                all.push(v.iter().zip(cols[j]).map(|(&v, &b)| v - b).collect());
+            }
+            all.reverse();
+            all
+        };
+        let n = self.blocks[0].cols;
+        let open = back(vec![DD::ZERO; n]);
+        let first = self.blocks[0].transposed_times(&open[0]);
+        let mut x: Vec<DD> = first.iter().zip(cols[0]).map(|(&v, &b)| b - v).collect();
+        let by_time = self.blocks.iter().zip(&open).map(|(k, y)| dot(&k.by_time, y));
+        x.push(by_time.fold(b[at], |s, v| s - v));
+        <Double as TransposeSolve<Native>>::lu_solve_t(&self.lu, &mut x);
+        let phase = x.pop();
+        back(x).into_iter().flatten().chain(phase).collect()
     }
 }
 
@@ -594,6 +641,24 @@ impl<'a, P: Pieces> ClosedOrbit<'a, P> {
         }
         let lu = DDLu::factor(m, ld, hi, lo, true).map_err(|e| format!("closed orbit: the condensed matrix: {e}"))?;
         Ok(Condensed { blocks, lu })
+    }
+
+    /// How far the time moves for a residual of 2-norm 1 at these values, and the `count` weakest directions of the
+    /// equations, along which it moves most. The residual left times [`Drift::most`] bounds the time's error to
+    /// first order. The bound is for the worst residual: [`OrbitReport::correction`] is the error that the actual one
+    /// makes, and is often far smaller. Rounding in the residual counts as much as what a solve leaves of it, so a large
+    /// `most` tells how many digits the arithmetic needs.
+    pub fn time_drift(&self, at: &Orbit, count: usize) -> Result<(Drift, WeakPairs<Double>), String> {
+        let z = Self::pack(at);
+        let f = self.factors(&[&z[0], &z[1]])?;
+        let n = f.order();
+        if count == 0 || count > n {
+            return Err(format!("closed orbit: {count} directions of {n}"));
+        }
+        let pairs = weak_pairs(&f, count, 8, 1);
+        let mut time = vec![DD::ZERO; n];
+        time[n - 1] = DD::ONE;
+        Ok((pairs.drift(&f, &time), pairs))
     }
 
     /// Newton's method from a start, with the time steps and the phase condition chosen anew before each step until the

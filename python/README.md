@@ -47,6 +47,8 @@ Install it from a clone with `pip install ./python`, which needs a Rust toolchai
   A period counts as found only when starts on both sides of it return to it.
 - `orbit.multipliers(count)`: the factors by which small disturbances grow once around the orbit, the largest first, each
   with its `rate`, its `residual` and whether it has `settled`.
+- `orbit.time_drift(count=3)`: how far the time can move while the residual stays small, along each of the equations'
+  weakest directions and at `most`. The residual left times `most` bounds the time's error, often by far.
 - `spectrum(f, parity="full")`, `resample(f, points, parity="full")`: a periodic field's Fourier coefficients, and its
   values on another grid. `"odd"` and `"even"` are for fields with such harmonics only, held on half the grid.
 
