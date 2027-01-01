@@ -152,7 +152,8 @@ def test_multipliers_are_the_growth_around_the_orbit():
 
 def test_time_drift_is_the_planted_one():
     """The circle at the angular speed 1 + a with a' = -e a. A residual of norm 1 moves the time by at most
-    sqrt(2) / e with two pieces, to 1e-5 at e = 1e-7. Control: at e = 1 it is below 10."""
+    sqrt(2) / e with two pieces, to 1e-5 at e = 1e-7. Controls: it is not that of
+    an e 0.1 % off, and at e = 1, below 10, other directions count as much."""
 
     def drift(e):
         def rhs(y):
@@ -167,9 +168,12 @@ def test_time_drift_is_the_planted_one():
 
         return msh.closed_orbit(rhs, jacobian, [[1.0, 0, 0], [-1.0, 0, 0]], 2 * math.pi).time_drift(2)
 
+    def planted(d, e):
+        most = math.isclose(d.most, math.sqrt(2) / e, rel_tol=1e-5)
+        return most and math.isclose(d.along[0], d.most, rel_tol=1e-6) and d.sigma[0] < d.sigma[1] and d.rest < 10
+
     d = drift(1e-7)
-    assert math.isclose(d.most, math.sqrt(2) / 1e-7, rel_tol=1e-5)
-    assert math.isclose(d.along[0], d.most, rel_tol=1e-6) and d.sigma[0] < d.sigma[1] and d.rest < 10
+    assert planted(d, 1e-7) and not planted(d, 1.001e-7) and not planted(drift(1.0), 1.0)
     assert drift(1.0).most < 10
 
 
