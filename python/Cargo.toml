@@ -1,6 +1,6 @@
 [package]
 name = "multishoot-python"
-version = "16.1.0"
+version = "16.1.1"
 edition = "2021"
 rust-version = "1.89"
 description = "Python bindings of multishoot: steps of an autonomous system in double-double with their exact derivative, closed orbits and their growth rates"

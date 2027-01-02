@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "multishoot"
-version = "16.1.0"
+version = "16.1.1"
 description = "Closed orbits, growth rates and exact derivatives of time steps in double-double, backed by the Rust crate multishoot"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
