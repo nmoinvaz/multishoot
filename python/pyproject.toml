@@ -13,7 +13,7 @@ dependencies = ["numpy>=1.21"]
 
 [project.optional-dependencies]
 # multidouble for the README's example
-test = ["pytest", "mpmath", "multidouble @ git+https://github.com/nmoinvaz/multidouble@10.11.0#subdirectory=python"]
+test = ["pytest", "mpmath", "multidouble @ git+https://github.com/nmoinvaz/multidouble@10.13.1#subdirectory=python"]
 
 [project.urls]
 Repository = "https://github.com/nmoinvaz/multishoot"
